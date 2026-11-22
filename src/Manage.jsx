@@ -1,0 +1,1143 @@
+import { useState, useEffect } from 'react';
+import { db } from './firebase';
+import {
+  collection,
+  getDocs,
+  addDoc,
+  setDoc,
+  updateDoc,
+  doc,
+  query,
+  where,
+  serverTimestamp,
+} from 'firebase/firestore';
+
+const DEPARTMENTS = [
+  'العلاج الطبيعي',
+  'التمريض',
+  'الأطباء',
+  'الإدارة',
+  'الحركة',
+];
+const BLANK = {
+  name: '',
+  idNumber: '',
+  email: '',
+  phone: '',
+  jobTitle: '',
+  role: 'employee',
+  locationName: '',
+  dept: '',
+  hireDate: '',
+  annualType: '21',
+  annualBalance: '',
+  emergencyBalance: '5',
+};
+
+export default function Manage({ profile }) {
+  const [employees, setEmployees] = useState([]);
+  const [requests, setRequests] = useState([]);
+  const [locations, setLocations] = useState([]);
+  const [checkpoints, setCheckpoints] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState('team');
+  const [selected, setSelected] = useState(new Set());
+  const [sending, setSending] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [sheet, setSheet] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState(BLANK);
+  const [editId, setEditId] = useState(null);
+  const [rejecting, setRejecting] = useState(null);
+  const [rejectReason, setRejectReason] = useState('');
+
+  const AR = (n) => n.toString().replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
+  const isManager = profile?.role === 'manager';
+  const myDept = profile?.dept || '';
+  const canSeeDrivers =
+    isManager || (profile?.role === 'supervisor' && myDept === 'الحركة');
+
+  async function load() {
+    try {
+      const uSnap = await getDocs(collection(db, 'users'));
+      let emps = uSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (!isManager && myDept) emps = emps.filter((e) => e.dept === myDept);
+      setEmployees(emps);
+
+      const rSnap = await getDocs(collection(db, 'requests'));
+      let reqs = rSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (isManager) reqs = reqs.filter((r) => r.status === 'pending_manager');
+      else
+        reqs = reqs.filter(
+          (r) => r.status === 'pending_supervisor' && r.dept === myDept
+        );
+      setRequests(reqs);
+
+      const lSnap = await getDocs(collection(db, 'locations'));
+      setLocations(lSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+
+      // نقاط التحقق (اليوم) — للسائقين
+      if (canSeeDrivers) {
+        const todayKey = new Date().toISOString().slice(0, 10);
+        const cSnap = await getDocs(collection(db, 'checkpoints'));
+        let cps = cSnap.docs
+          .map((d) => {
+            const x = d.data();
+            const t = x.createdAt?.toDate ? x.createdAt.toDate() : new Date();
+            return { id: d.id, ...x, time: t };
+          })
+          .filter((c) => c.time.toISOString().slice(0, 10) === todayKey);
+        cps.sort((a, b) => b.time - a.time);
+        setCheckpoints(cps);
+      }
+    } catch (e) {
+      console.error(e);
+    }
+    setLoading(false);
+  }
+  useEffect(() => {
+    load();
+  }, []);
+
+  function toggle(id) {
+    const n = new Set(selected);
+    n.has(id) ? n.delete(id) : n.add(id);
+    setSelected(n);
+  }
+  function daysBetween(from, to) {
+    if (!from || !to) return 0;
+    return Math.round((new Date(to) - new Date(from)) / 86400000) + 1;
+  }
+
+  async function sendPresenceCheck() {
+    if (selected.size === 0) {
+      setMsg('اختر موظفاً واحداً على الأقل');
+      return;
+    }
+    setSending(true);
+    try {
+      for (const uid of selected) {
+        const emp = employees.find((e) => e.id === uid);
+        if (!isManager && emp?.role === 'manager') continue;
+        await addDoc(collection(db, 'presenceChecks'), {
+          userId: emp?.authUid || uid,
+          empName: emp?.name || '',
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          sentBy: profile?.name || 'المشرف',
+        });
+      }
+      setMsg(`✅ أُرسل الطلب لـ ${AR(selected.size)} موظف`);
+      setSelected(new Set());
+    } catch (e) {
+      setMsg('❌ ' + e.message);
+    }
+    setSending(false);
+  }
+
+  async function approve(req) {
+    try {
+      if (isManager) {
+        if (
+          req.type === 'leave' &&
+          (req.leaveType === 'annual' || req.leaveType === 'emergency')
+        ) {
+          const days = daysBetween(req.from, req.to);
+          const emp = employees.find((e) => e.phone === req.phone);
+          if (emp) {
+            const field =
+              req.leaveType === 'annual' ? 'annualBalance' : 'emergencyBalance';
+            await updateDoc(doc(db, 'users', emp.id), {
+              [field]: Math.max(0, Number(emp[field] || 0) - days),
+            });
+          }
+        }
+        await updateDoc(doc(db, 'requests', req.id), {
+          status: 'approved',
+          approvedByManager: profile?.name || 'المدير',
+          approvedAt: serverTimestamp(),
+        });
+        setMsg('✅ تمت الموافقة النهائية وخُصم الرصيد');
+      } else {
+        await updateDoc(doc(db, 'requests', req.id), {
+          status: 'pending_manager',
+          endorsedBySupervisor: profile?.name || 'المشرف',
+          endorsedAt: serverTimestamp(),
+        });
+        setMsg('✅ تمت المصادقة — أُحيل للمدير');
+      }
+      setRequests(requests.filter((r) => r.id !== req.id));
+      setLoading(true);
+      await load();
+    } catch (e) {
+      setMsg('❌ ' + e.message);
+    }
+  }
+
+  async function confirmReject() {
+    if (!rejectReason.trim()) {
+      setMsg('اكتب سبب الرفض');
+      return;
+    }
+    try {
+      await updateDoc(doc(db, 'requests', rejecting.id), {
+        status: 'rejected',
+        rejectReason: rejectReason.trim(),
+        rejectedBy: profile?.name || (isManager ? 'المدير' : 'المشرف'),
+        rejectedAt: serverTimestamp(),
+      });
+      setRequests(requests.filter((r) => r.id !== rejecting.id));
+      setRejecting(null);
+      setRejectReason('');
+      setMsg('تم رفض الطلب');
+    } catch (e) {
+      setMsg('❌ ' + e.message);
+    }
+  }
+
+  function genId() {
+    return (
+      'u_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+    );
+  }
+  function openAdd() {
+    setEditId(null);
+    setForm(BLANK);
+    setSheet(true);
+    setMsg('');
+  }
+  function openEdit(emp) {
+    setEditId(emp.id);
+    setForm({
+      name: emp.name || '',
+      idNumber: emp.idNumber || '',
+      email: emp.email || '',
+      phone: (emp.phone || '').replace('+966', ''),
+      jobTitle: emp.jobTitle || '',
+      role: emp.role || 'employee',
+      locationName: emp.locationName || '',
+      dept: emp.dept || '',
+      hireDate: emp.hireDate || '',
+      annualType: String(emp.annualType || 21),
+      annualBalance: String(emp.annualBalance ?? ''),
+      emergencyBalance: String(emp.emergencyBalance ?? 5),
+    });
+    setSheet(true);
+    setMsg('');
+  }
+
+  async function saveUser() {
+    if (!form.name.trim() || !form.phone.trim()) {
+      setMsg('أدخل الاسم ورقم الجوال');
+      return;
+    }
+    setSaving(true);
+    try {
+      let phone = form.phone.trim().replace(/\D/g, '');
+      if (phone.startsWith('0')) phone = phone.slice(1);
+      phone = '+966' + phone;
+      const data = {
+        name: form.name.trim(),
+        idNumber: form.idNumber.trim(),
+        email: form.email.trim(),
+        phone: phone,
+        jobTitle: form.jobTitle.trim(),
+        role: form.role,
+        locationName: form.locationName || '',
+        dept: form.dept || '',
+        hireDate: form.hireDate || '',
+        annualType: Number(form.annualType),
+        annualBalance: Number(form.annualBalance || form.annualType),
+        emergencyBalance: Number(form.emergencyBalance || 5),
+      };
+      if (editId) {
+        await updateDoc(doc(db, 'users', editId), data);
+        setMsg('✅ تم تعديل المستخدم');
+      } else {
+        await setDoc(doc(db, 'users', genId()), {
+          ...data,
+          pendingPhone: phone,
+          suspended: false,
+          createdAt: serverTimestamp(),
+        });
+        setMsg('✅ تم إضافة المستخدم');
+      }
+      setSheet(false);
+      setForm(BLANK);
+      setEditId(null);
+      setLoading(true);
+      await load();
+    } catch (e) {
+      setMsg('❌ ' + e.message);
+    }
+    setSaving(false);
+  }
+
+  async function toggleSuspend(emp) {
+    try {
+      await updateDoc(doc(db, 'users', emp.id), { suspended: !emp.suspended });
+      setMsg(emp.suspended ? '✅ تم تفعيل الحساب' : '⏸️ تم تعليق الحساب');
+      setLoading(true);
+      await load();
+    } catch (e) {
+      setMsg('❌ ' + e.message);
+    }
+  }
+  async function removeUser(emp) {
+    if (!window.confirm(`حذف ${emp.name}؟ (يُؤرشف)`)) return;
+    try {
+      await updateDoc(doc(db, 'users', emp.id), { archived: true });
+      setMsg('تم أرشفة المستخدم');
+      setLoading(true);
+      await load();
+    } catch (e) {
+      setMsg('❌ ' + e.message);
+    }
+  }
+
+  const typeName = { leave: 'إجازة', perm: 'استئذان', fix: 'تعديل حضور' };
+  const leaveTypeName = {
+    annual: 'سنوية',
+    emergency: 'اضطرارية',
+    other: 'أخرى',
+  };
+  const roleName = {
+    employee: 'موظف',
+    supervisor: 'مشرف',
+    hr: 'موارد بشرية',
+    manager: 'مدير',
+  };
+  const colors = [
+    '#6D3056',
+    '#003087',
+    '#1D7A52',
+    '#B8841F',
+    '#95537A',
+    '#A93333',
+  ];
+  const visibleEmps = employees.filter((e) => !e.archived);
+  const timeStr = (d) =>
+    AR(
+      String(d.getHours() % 12 || 12).padStart(2, '0') +
+        ':' +
+        String(d.getMinutes()).padStart(2, '0')
+    ) + (d.getHours() >= 12 ? ' م' : ' ص');
+
+  // تجميع نقاط السائقين حسب السائق
+  const driverGroups = {};
+  checkpoints.forEach((c) => {
+    const key = c.userId;
+    if (!driverGroups[key])
+      driverGroups[key] = { name: c.name, plate: c.plate, points: [] };
+    driverGroups[key].points.push(c);
+  });
+
+  return (
+    <div style={s.wrap} dir="rtl">
+      <div style={s.hero}>
+        <div style={s.title}>لوحة الإدارة</div>
+        <div style={s.sub}>
+          {profile?.name || ''} · {roleName[profile?.role] || ''}
+          {myDept ? ' · ' + myDept : ''}
+        </div>
+        <div style={s.tabs}>
+          <div
+            style={{ ...s.tab, ...(tab === 'team' ? s.tabOn : {}) }}
+            onClick={() => setTab('team')}
+          >
+            الفريق
+          </div>
+          {isManager && (
+            <div
+              style={{ ...s.tab, ...(tab === 'users' ? s.tabOn : {}) }}
+              onClick={() => setTab('users')}
+            >
+              المستخدمون
+            </div>
+          )}
+          {canSeeDrivers && (
+            <div
+              style={{ ...s.tab, ...(tab === 'drivers' ? s.tabOn : {}) }}
+              onClick={() => setTab('drivers')}
+            >
+              السائقون 🚗
+            </div>
+          )}
+          <div
+            style={{ ...s.tab, ...(tab === 'presence' ? s.tabOn : {}) }}
+            onClick={() => setTab('presence')}
+          >
+            إثبات تواجد
+          </div>
+          <div
+            style={{ ...s.tab, ...(tab === 'approvals' ? s.tabOn : {}) }}
+            onClick={() => setTab('approvals')}
+          >
+            {isManager ? 'الموافقات' : 'المصادقات'}{' '}
+            {requests.length > 0 ? `(${AR(requests.length)})` : ''}
+          </div>
+        </div>
+      </div>
+
+      <div style={s.body}>
+        {msg && <div style={s.toast}>{msg}</div>}
+        {loading && <div style={s.empty}>جارٍ التحميل…</div>}
+
+        {!loading &&
+          tab === 'team' &&
+          (visibleEmps.length === 0 ? (
+            <div style={s.empty}>لا يوجد موظفون</div>
+          ) : (
+            visibleEmps.map((e, i) => (
+              <div key={e.id} style={s.row}>
+                <div style={{ ...s.av, background: colors[i % colors.length] }}>
+                  {(e.name || '؟')[0]}
+                </div>
+                <div style={s.info}>
+                  <div style={s.nm}>
+                    {e.name || 'بدون اسم'}
+                    {e.suspended ? ' (معلّق)' : ''}
+                  </div>
+                  <div style={s.rl}>
+                    {roleName[e.role] || 'موظف'}
+                    {e.dept ? ' · ' + e.dept : ''}
+                  </div>
+                </div>
+              </div>
+            ))
+          ))}
+
+        {!loading && tab === 'users' && isManager && (
+          <>
+            <div style={s.hint}>إدارة المستخدمين — تعديل · تعليق · حذف</div>
+            {visibleEmps.map((e, i) => (
+              <div
+                key={e.id}
+                style={{ ...s.ucard, ...(e.suspended ? s.suspendedCard : {}) }}
+              >
+                <div style={s.urow}>
+                  <div
+                    style={{ ...s.av, background: colors[i % colors.length] }}
+                  >
+                    {(e.name || '؟')[0]}
+                  </div>
+                  <div style={s.info}>
+                    <div style={s.nm}>
+                      {e.name || 'بدون اسم'}
+                      {e.suspended ? ' ⏸️' : ''}
+                    </div>
+                    <div style={s.rl}>
+                      {roleName[e.role] || 'موظف'}
+                      {e.jobTitle ? ' · ' + e.jobTitle : ''}
+                      {e.dept ? ' · ' + e.dept : ''}
+                    </div>
+                    <div style={s.rl}>
+                      📱 {e.phone || ''}
+                      {e.email ? ' · ✉️ ' + e.email : ''}
+                    </div>
+                    <div style={s.rl}>
+                      🏖️ {AR(e.annualBalance ?? 0)} · ⚠️{' '}
+                      {AR(e.emergencyBalance ?? 0)}
+                      {e.idNumber ? ' · 🆔 ' + e.idNumber : ''}
+                    </div>
+                  </div>
+                </div>
+                <div style={s.uactions}>
+                  <button style={s.aEdit} onClick={() => openEdit(e)}>
+                    تعديل
+                  </button>
+                  <button style={s.aSuspend} onClick={() => toggleSuspend(e)}>
+                    {e.suspended ? 'تفعيل' : 'تعليق'}
+                  </button>
+                  <button style={s.aDelete} onClick={() => removeUser(e)}>
+                    حذف
+                  </button>
+                </div>
+              </div>
+            ))}
+            <button style={s.addBtn} onClick={openAdd}>
+              ＋ إضافة مستخدم
+            </button>
+          </>
+        )}
+
+        {!loading &&
+          tab === 'drivers' &&
+          canSeeDrivers &&
+          (Object.keys(driverGroups).length === 0 ? (
+            <div style={s.empty}>لا توجد نقاط تحقق اليوم</div>
+          ) : (
+            Object.values(driverGroups).map((g, gi) => (
+              <div key={gi} style={s.driverCard}>
+                <div style={s.driverHead}>
+                  <div
+                    style={{ ...s.av, background: colors[gi % colors.length] }}
+                  >
+                    {(g.name || '؟')[0]}
+                  </div>
+                  <div style={s.info}>
+                    <div style={s.nm}>{g.name || 'سائق'}</div>
+                    <div style={s.rl}>
+                      {g.plate ? '🚗 ' + g.plate : 'بدون لوحة'} ·{' '}
+                      {AR(g.points.length)} نقطة
+                    </div>
+                  </div>
+                </div>
+                {g.points.map((p, pi) => (
+                  <div key={pi} style={s.pRow}>
+                    <div style={s.pInfo}>
+                      <div style={s.pName}>📍 {p.station || 'نقطة'}</div>
+                      <div style={s.pTime}>{timeStr(p.time)}</div>
+                    </div>
+                    <a
+                      style={s.mapBtn}
+                      href={`https://www.google.com/maps?q=${p.location.lat},${p.location.lng}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      خريطة
+                    </a>
+                  </div>
+                ))}
+              </div>
+            ))
+          ))}
+
+        {!loading && tab === 'presence' && (
+          <>
+            <div style={s.hint}>
+              اختر الموظفين وأرسل طلب إثبات تواجد (مهلة ٥ دقائق)
+            </div>
+            {visibleEmps
+              .filter(
+                (e) => (isManager || e.role !== 'manager') && !e.suspended
+              )
+              .map((e, i) => (
+                <div
+                  key={e.id}
+                  style={{ ...s.row, ...(selected.has(e.id) ? s.rowSel : {}) }}
+                  onClick={() => toggle(e.id)}
+                >
+                  <div
+                    style={{
+                      ...s.check,
+                      ...(selected.has(e.id) ? s.checkOn : {}),
+                    }}
+                  >
+                    {selected.has(e.id) ? '✓' : ''}
+                  </div>
+                  <div
+                    style={{ ...s.av, background: colors[i % colors.length] }}
+                  >
+                    {(e.name || '؟')[0]}
+                  </div>
+                  <div style={s.info}>
+                    <div style={s.nm}>{e.name || 'بدون اسم'}</div>
+                    <div style={s.rl}>
+                      {roleName[e.role] || 'موظف'}
+                      {e.dept ? ' · ' + e.dept : ''}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            <button
+              style={s.sendBtn}
+              onClick={sendPresenceCheck}
+              disabled={sending}
+            >
+              {sending
+                ? 'جارٍ الإرسال…'
+                : selected.size
+                ? `إرسال لـ ${AR(selected.size)} موظف`
+                : 'اختر موظفين'}
+            </button>
+          </>
+        )}
+
+        {!loading &&
+          tab === 'approvals' &&
+          (requests.length === 0 ? (
+            <div style={s.empty}>
+              لا توجد طلبات {isManager ? 'للموافقة' : 'للمصادقة'} ✓
+            </div>
+          ) : (
+            requests.map((r) => (
+              <div key={r.id} style={s.reqCard}>
+                <div style={s.reqTop}>
+                  <div style={s.reqType}>
+                    {typeName[r.type]}
+                    {r.type === 'leave' && r.leaveType
+                      ? ' · ' + leaveTypeName[r.leaveType]
+                      : ''}
+                    {r.dept ? ' · ' + r.dept : ''}
+                  </div>
+                  <div style={s.reqPhone}>{r.phone}</div>
+                </div>
+                {r.leaveType === 'other' && r.otherLeaveName && (
+                  <div style={s.reqMeta}>النوع: {r.otherLeaveName}</div>
+                )}
+                <div style={s.reqReason}>{r.reason || ''}</div>
+                {r.type === 'perm' && (
+                  <div style={s.reqMeta}>
+                    📅 {r.permDate} · {r.startTime} ← {r.endTime}
+                  </div>
+                )}
+                {r.from && (
+                  <div style={s.reqMeta}>
+                    📅 {r.from} ← {r.to} ({AR(daysBetween(r.from, r.to))} يوم)
+                  </div>
+                )}
+                {r.endorsedBySupervisor && (
+                  <div style={s.reqMeta}>
+                    ✓ صادق عليه: {r.endorsedBySupervisor}
+                  </div>
+                )}
+                <div style={s.reqActions}>
+                  <button
+                    style={s.rejectBtn}
+                    onClick={() => {
+                      setRejecting(r);
+                      setRejectReason('');
+                    }}
+                  >
+                    رفض
+                  </button>
+                  <button style={s.approveBtn} onClick={() => approve(r)}>
+                    {isManager ? 'موافقة نهائية' : 'مصادقة'}
+                  </button>
+                </div>
+              </div>
+            ))
+          ))}
+      </div>
+
+      {sheet && (
+        <>
+          <div style={s.overlay} onClick={() => setSheet(false)}></div>
+          <div style={s.sheet}>
+            <div style={s.grip}></div>
+            <h3 style={s.sheetTitle}>
+              {editId ? 'تعديل مستخدم' : 'مستخدم جديد'}
+            </h3>
+            <label style={s.label}>الاسم الكامل</label>
+            <input
+              style={s.input}
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              placeholder="الاسم"
+            />
+            <label style={s.label}>رقم الهوية</label>
+            <input
+              style={s.input}
+              value={form.idNumber}
+              onChange={(e) => setForm({ ...form, idNumber: e.target.value })}
+              placeholder="١٠xxxxxxxx"
+            />
+            <label style={s.label}>البريد الإلكتروني</label>
+            <input
+              style={s.input}
+              type="email"
+              value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              placeholder="name@manarat.med.sa"
+            />
+            <label style={s.label}>رقم الجوال</label>
+            <input
+              style={s.input}
+              type="tel"
+              value={form.phone}
+              onChange={(e) => setForm({ ...form, phone: e.target.value })}
+              placeholder="05XXXXXXXX"
+            />
+            <label style={s.label}>المسمى الوظيفي</label>
+            <input
+              style={s.input}
+              value={form.jobTitle}
+              onChange={(e) => setForm({ ...form, jobTitle: e.target.value })}
+              placeholder="مثال: سائق"
+            />
+            <label style={s.label}>الدور</label>
+            <div style={s.roleRow}>
+              {['employee', 'supervisor', 'hr', 'manager'].map((r) => (
+                <div
+                  key={r}
+                  style={{ ...s.roleBtn, ...(form.role === r ? s.roleOn : {}) }}
+                  onClick={() => setForm({ ...form, role: r })}
+                >
+                  {roleName[r]}
+                </div>
+              ))}
+            </div>
+            <label style={s.label}>القسم</label>
+            <select
+              style={s.input}
+              value={form.dept}
+              onChange={(e) => setForm({ ...form, dept: e.target.value })}
+            >
+              <option value="">— اختر القسم —</option>
+              {DEPARTMENTS.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+            <label style={s.label}>الموقع</label>
+            <select
+              style={s.input}
+              value={form.locationName}
+              onChange={(e) =>
+                setForm({ ...form, locationName: e.target.value })
+              }
+            >
+              <option value="">— اختر الموقع —</option>
+              {locations.map((l) => (
+                <option key={l.id} value={l.name}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+            <label style={s.label}>تاريخ التعيين</label>
+            <input
+              style={s.input}
+              type="date"
+              value={form.hireDate}
+              onChange={(e) => setForm({ ...form, hireDate: e.target.value })}
+            />
+            <label style={s.label}>نوع الرصيد السنوي</label>
+            <div style={s.roleRow}>
+              {['21', '30'].map((t) => (
+                <div
+                  key={t}
+                  style={{
+                    ...s.roleBtn,
+                    ...(form.annualType === t ? s.roleOn : {}),
+                  }}
+                  onClick={() => setForm({ ...form, annualType: t })}
+                >
+                  {AR(t)} يوم
+                </div>
+              ))}
+            </div>
+            <label style={s.label}>الرصيد السنوي الحالي</label>
+            <input
+              style={s.input}
+              type="number"
+              value={form.annualBalance}
+              onChange={(e) =>
+                setForm({ ...form, annualBalance: e.target.value })
+              }
+              placeholder={'افتراضي: ' + form.annualType}
+            />
+            <label style={s.label}>رصيد الاضطراري الحالي</label>
+            <input
+              style={s.input}
+              type="number"
+              value={form.emergencyBalance}
+              onChange={(e) =>
+                setForm({ ...form, emergencyBalance: e.target.value })
+              }
+              placeholder="5"
+            />
+            <button style={s.submitBtn} onClick={saveUser} disabled={saving}>
+              {saving
+                ? 'جارٍ الحفظ…'
+                : editId
+                ? 'حفظ التعديلات'
+                : 'حفظ المستخدم'}
+            </button>
+          </div>
+        </>
+      )}
+
+      {rejecting && (
+        <>
+          <div style={s.overlay} onClick={() => setRejecting(null)}></div>
+          <div style={s.sheet}>
+            <div style={s.grip}></div>
+            <h3 style={s.sheetTitle}>سبب الرفض</h3>
+            <label style={s.label}>اكتب سبب رفض الطلب</label>
+            <textarea
+              style={s.textarea}
+              placeholder="مثال: الرصيد غير كافٍ…"
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+            />
+            <button
+              style={{
+                ...s.submitBtn,
+                background: 'linear-gradient(150deg,#C24747,#A93333)',
+              }}
+              onClick={confirmReject}
+            >
+              تأكيد الرفض
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+const s = {
+  wrap: {
+    minHeight: '100vh',
+    background: '#F7F2F5',
+    fontFamily: 'system-ui,sans-serif',
+    paddingBottom: '96px',
+  },
+  hero: {
+    background: 'linear-gradient(160deg,#7B3A63,#6D3056,#46203A)',
+    color: '#fff',
+    padding: '22px 18px 18px',
+    borderRadius: '0 0 28px 28px',
+  },
+  title: { fontSize: '19px', fontWeight: 700 },
+  sub: { fontSize: '12.5px', opacity: 0.82, marginTop: '4px' },
+  tabs: { display: 'flex', gap: '8px', marginTop: '18px', overflowX: 'auto' },
+  tab: {
+    padding: '8px 14px',
+    borderRadius: '11px',
+    background: 'rgba(255,255,255,.10)',
+    border: '1px solid rgba(255,255,255,.14)',
+    color: '#fff',
+    fontSize: '13px',
+    fontWeight: 500,
+    whiteSpace: 'nowrap',
+    cursor: 'pointer',
+    flexShrink: 0,
+  },
+  tabOn: { background: '#fff', color: '#6D3056', fontWeight: 700 },
+  body: {
+    padding: '18px 16px 0',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '11px',
+  },
+  toast: {
+    background: '#2A1622',
+    color: '#fff',
+    padding: '12px',
+    borderRadius: '12px',
+    fontSize: '14px',
+    textAlign: 'center',
+    fontWeight: 600,
+  },
+  empty: {
+    textAlign: 'center',
+    color: '#8A7A84',
+    padding: '50px 20px',
+    fontSize: '14px',
+  },
+  hint: {
+    fontSize: '13px',
+    color: '#8A7A84',
+    textAlign: 'center',
+    padding: '0 10px 6px',
+  },
+  row: {
+    background: '#fff',
+    borderRadius: '15px',
+    padding: '13px 15px',
+    boxShadow: '0 4px 14px rgba(26,14,22,.06)',
+    border: '1.5px solid #EFE6EC',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '12px',
+    cursor: 'pointer',
+  },
+  rowSel: { borderColor: '#003087', background: '#F6F9FE' },
+  ucard: {
+    background: '#fff',
+    borderRadius: '15px',
+    padding: '14px',
+    boxShadow: '0 4px 14px rgba(26,14,22,.06)',
+    border: '1.5px solid #EFE6EC',
+  },
+  suspendedCard: { opacity: 0.6, borderColor: '#E0C0C0' },
+  urow: { display: 'flex', alignItems: 'flex-start', gap: '12px' },
+  driverCard: {
+    background: '#fff',
+    borderRadius: '15px',
+    padding: '14px',
+    boxShadow: '0 4px 14px rgba(26,14,22,.06)',
+    border: '1.5px solid #EFE6EC',
+  },
+  driverHead: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '12px',
+    paddingBottom: '12px',
+    borderBottom: '1px solid #EFE6EC',
+    marginBottom: '10px',
+  },
+  check: {
+    width: '24px',
+    height: '24px',
+    borderRadius: '7px',
+    border: '2px solid #EFE6EC',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    color: '#fff',
+    fontSize: '14px',
+    fontWeight: 700,
+    flexShrink: 0,
+  },
+  checkOn: { background: '#003087', borderColor: '#003087' },
+  av: {
+    width: '44px',
+    height: '44px',
+    borderRadius: '13px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    color: '#fff',
+    fontSize: '16px',
+    fontWeight: 700,
+    flexShrink: 0,
+  },
+  info: { flex: 1, minWidth: 0 },
+  nm: { fontSize: '15px', fontWeight: 700, color: '#2A1622' },
+  rl: {
+    fontSize: '12px',
+    color: '#8A7A84',
+    marginTop: '3px',
+    direction: 'rtl',
+  },
+  uactions: {
+    display: 'flex',
+    gap: '8px',
+    marginTop: '12px',
+    paddingTop: '12px',
+    borderTop: '1px solid #EFE6EC',
+  },
+  aEdit: {
+    flex: 1,
+    height: '38px',
+    borderRadius: '10px',
+    border: 'none',
+    background: '#EFE7F1',
+    color: '#6D3056',
+    fontSize: '13px',
+    fontWeight: 700,
+    cursor: 'pointer',
+    fontFamily: 'inherit',
+  },
+  aSuspend: {
+    flex: 1,
+    height: '38px',
+    borderRadius: '10px',
+    border: 'none',
+    background: '#F8EFD9',
+    color: '#B8841F',
+    fontSize: '13px',
+    fontWeight: 700,
+    cursor: 'pointer',
+    fontFamily: 'inherit',
+  },
+  aDelete: {
+    flex: 1,
+    height: '38px',
+    borderRadius: '10px',
+    border: 'none',
+    background: '#FAE9E9',
+    color: '#B23A3A',
+    fontSize: '13px',
+    fontWeight: 700,
+    cursor: 'pointer',
+    fontFamily: 'inherit',
+  },
+  addBtn: {
+    width: '100%',
+    border: '1.5px dashed #95537A',
+    borderRadius: '14px',
+    height: '50px',
+    background: '#FCF8FB',
+    color: '#6D3056',
+    fontSize: '15px',
+    fontWeight: 700,
+    cursor: 'pointer',
+    fontFamily: 'inherit',
+    marginTop: '6px',
+  },
+  sendBtn: {
+    width: '100%',
+    border: 'none',
+    borderRadius: '14px',
+    height: '54px',
+    background: 'linear-gradient(150deg,#003087,#0A2461)',
+    color: '#fff',
+    fontSize: '16px',
+    fontWeight: 700,
+    cursor: 'pointer',
+    fontFamily: 'inherit',
+    marginTop: '10px',
+  },
+  pRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '10px',
+    padding: '9px 0',
+    borderBottom: '1px solid #F3EDF1',
+  },
+  pInfo: { flex: 1 },
+  pName: { fontSize: '13.5px', fontWeight: 600, color: '#2A1622' },
+  pTime: { fontSize: '12px', color: '#8A7A84', marginTop: '2px' },
+  mapBtn: {
+    fontSize: '12.5px',
+    fontWeight: 700,
+    color: '#003087',
+    background: '#E5EAF4',
+    padding: '8px 13px',
+    borderRadius: '10px',
+    textDecoration: 'none',
+    flexShrink: 0,
+  },
+  reqCard: {
+    background: '#fff',
+    borderRadius: '15px',
+    padding: '15px',
+    boxShadow: '0 4px 14px rgba(26,14,22,.06)',
+    border: '1px solid #EFE6EC',
+  },
+  reqTop: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  reqType: { fontSize: '15px', fontWeight: 700, color: '#2A1622' },
+  reqPhone: { fontSize: '12px', color: '#8A7A84', direction: 'ltr' },
+  reqReason: { fontSize: '13.5px', color: '#2A1622', marginTop: '8px' },
+  reqMeta: {
+    fontSize: '12.5px',
+    color: '#8A7A84',
+    marginTop: '7px',
+    direction: 'rtl',
+  },
+  reqActions: {
+    display: 'flex',
+    gap: '10px',
+    marginTop: '14px',
+    paddingTop: '13px',
+    borderTop: '1px solid #EFE6EC',
+  },
+  rejectBtn: {
+    flex: 1,
+    height: '42px',
+    borderRadius: '11px',
+    border: '1.5px solid #F0CECE',
+    background: '#fff',
+    color: '#B23A3A',
+    fontSize: '14px',
+    fontWeight: 700,
+    cursor: 'pointer',
+    fontFamily: 'inherit',
+  },
+  approveBtn: {
+    flex: 1,
+    height: '42px',
+    borderRadius: '11px',
+    border: 'none',
+    background: '#1D7A52',
+    color: '#fff',
+    fontSize: '14px',
+    fontWeight: 700,
+    cursor: 'pointer',
+    fontFamily: 'inherit',
+  },
+  overlay: {
+    position: 'fixed',
+    inset: 0,
+    background: 'rgba(26,14,22,.5)',
+    zIndex: 90,
+  },
+  sheet: {
+    position: 'fixed',
+    left: '50%',
+    transform: 'translateX(-50%)',
+    bottom: 0,
+    width: '100%',
+    maxWidth: '430px',
+    background: '#fff',
+    borderRadius: '26px 26px 0 0',
+    zIndex: 95,
+    padding: '10px 20px 30px',
+    maxHeight: '92vh',
+    overflowY: 'auto',
+  },
+  grip: {
+    width: '40px',
+    height: '4.5px',
+    background: '#EFE6EC',
+    borderRadius: '4px',
+    margin: '8px auto 16px',
+  },
+  sheetTitle: {
+    fontSize: '18px',
+    fontWeight: 700,
+    textAlign: 'center',
+    color: '#2A1622',
+    marginBottom: '18px',
+  },
+  label: {
+    display: 'block',
+    fontSize: '13.5px',
+    fontWeight: 600,
+    color: '#2A1622',
+    marginBottom: '8px',
+    marginTop: '14px',
+  },
+  input: {
+    width: '100%',
+    border: '1.5px solid #EFE6EC',
+    borderRadius: '14px',
+    background: '#F7F2F5',
+    padding: '0 14px',
+    height: '50px',
+    fontFamily: 'inherit',
+    fontSize: '15px',
+    color: '#2A1622',
+    outline: 'none',
+    boxSizing: 'border-box',
+  },
+  textarea: {
+    width: '100%',
+    border: '1.5px solid #EFE6EC',
+    borderRadius: '14px',
+    background: '#F7F2F5',
+    padding: '14px',
+    fontFamily: 'inherit',
+    fontSize: '14.5px',
+    color: '#2A1622',
+    resize: 'none',
+    outline: 'none',
+    minHeight: '90px',
+    boxSizing: 'border-box',
+    marginTop: '8px',
+  },
+  roleRow: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' },
+  roleBtn: {
+    padding: '12px',
+    borderRadius: '12px',
+    border: '1.5px solid #EFE6EC',
+    textAlign: 'center',
+    fontSize: '14px',
+    fontWeight: 600,
+    color: '#2A1622',
+    cursor: 'pointer',
+  },
+  roleOn: { borderColor: '#6D3056', background: '#FCF8FB', color: '#6D3056' },
+  submitBtn: {
+    width: '100%',
+    border: 'none',
+    borderRadius: '14px',
+    height: '54px',
+    background: 'linear-gradient(150deg,#2E8B61,#1D7A52)',
+    color: '#fff',
+    fontSize: '16px',
+    fontWeight: 700,
+    cursor: 'pointer',
+    fontFamily: 'inherit',
+    marginTop: '24px',
+  },
+};
