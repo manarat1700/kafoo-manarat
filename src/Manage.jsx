@@ -39,6 +39,7 @@ export default function Manage({ profile }) {
   const [requests, setRequests] = useState([]);
   const [locations, setLocations] = useState([]);
   const [checkpoints, setCheckpoints] = useState([]);
+  const [presenceResponses, setPresenceResponses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState('team');
   const [selected, setSelected] = useState(new Set());
@@ -76,9 +77,31 @@ export default function Manage({ profile }) {
       const lSnap = await getDocs(collection(db, 'locations'));
       setLocations(lSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
 
+      // ردود إثبات التواجد (اليوم فقط) — التي ردّ عليها الموظفون أو انسحبوا
+      const todayKey = new Date().toISOString().slice(0, 10);
+      const pSnap = await getDocs(collection(db, 'presenceChecks'));
+      let presp = pSnap.docs
+        .map((d) => {
+          const x = d.data();
+          const t = x.respondedAt?.toDate
+            ? x.respondedAt.toDate()
+            : x.missedAt?.toDate
+            ? x.missedAt.toDate()
+            : x.createdAt?.toDate
+            ? x.createdAt.toDate()
+            : new Date();
+          return { id: d.id, ...x, time: t };
+        })
+        .filter(
+          (p) =>
+            p.status !== 'pending' &&
+            p.time.toISOString().slice(0, 10) === todayKey
+        );
+      presp.sort((a, b) => b.time - a.time);
+      setPresenceResponses(presp);
+
       // نقاط التحقق (اليوم) — للسائقين
       if (canSeeDrivers) {
-        const todayKey = new Date().toISOString().slice(0, 10);
         const cSnap = await getDocs(collection(db, 'checkpoints'));
         let cps = cSnap.docs
           .map((d) => {
@@ -129,6 +152,8 @@ export default function Manage({ profile }) {
       }
       setMsg(`✅ أُرسل الطلب لـ ${AR(selected.size)} موظف`);
       setSelected(new Set());
+      setLoading(true);
+      await load();
     } catch (e) {
       setMsg('❌ ' + e.message);
     }
@@ -323,6 +348,23 @@ export default function Manage({ profile }) {
         ':' +
         String(d.getMinutes()).padStart(2, '0')
     ) + (d.getHours() >= 12 ? ' م' : ' ص');
+
+  // حالات ردود إثبات التواجد
+  const presName = {
+    confirmed: 'مؤكد ✅',
+    confirmed_out: 'خارج النطاق ⚠️',
+    missed: 'انسحاب ❌',
+  };
+  const presColor = {
+    confirmed: '#1D7A52',
+    confirmed_out: '#B8841F',
+    missed: '#B23A3A',
+  };
+  const presBg = {
+    confirmed: '#E3F2EA',
+    confirmed_out: '#F8EFD9',
+    missed: '#FAE9E9',
+  };
 
   // تجميع نقاط السائقين حسب السائق
   const driverGroups = {};
@@ -552,6 +594,51 @@ export default function Manage({ profile }) {
                 ? `إرسال لـ ${AR(selected.size)} موظف`
                 : 'اختر موظفين'}
             </button>
+
+            <div style={s.respTitle}>ردود اليوم</div>
+            {presenceResponses.length === 0 ? (
+              <div style={s.empty}>لا توجد ردود اليوم</div>
+            ) : (
+              presenceResponses.map((p) => (
+                <div
+                  key={p.id}
+                  style={{
+                    ...s.respCard,
+                    borderRight: '4px solid ' + (presColor[p.status] || '#8A7A84'),
+                  }}
+                >
+                  <div style={s.respTop}>
+                    <div style={s.respName}>{p.empName || 'موظف'}</div>
+                    <div
+                      style={{
+                        ...s.respBadge,
+                        background: presBg[p.status] || '#F7F2F5',
+                        color: presColor[p.status] || '#8A7A84',
+                      }}
+                    >
+                      {presName[p.status] || p.status}
+                    </div>
+                  </div>
+                  {p.statement && (
+                    <div style={s.respStatement}>💬 {p.statement}</div>
+                  )}
+                  <div style={s.respMeta}>
+                    🕐 {timeStr(p.time)}
+                    {p.locationName ? ' · 📍 ' + p.locationName : ''}
+                  </div>
+                  {p.location && p.location.lat && (
+                    <a
+                      style={s.respMapBtn}
+                      href={`https://www.google.com/maps?q=${p.location.lat},${p.location.lng}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      📍 عرض الموقع الفعلي على الخريطة
+                    </a>
+                  )}
+                </div>
+              ))
+            )}
           </>
         )}
 
@@ -973,6 +1060,58 @@ const s = {
     cursor: 'pointer',
     fontFamily: 'inherit',
     marginTop: '10px',
+  },
+  respTitle: {
+    fontSize: '15px',
+    fontWeight: 700,
+    color: '#2A1622',
+    marginTop: '20px',
+    paddingTop: '16px',
+    borderTop: '2px solid #EFE6EC',
+  },
+  respCard: {
+    background: '#fff',
+    borderRadius: '15px',
+    padding: '15px',
+    boxShadow: '0 4px 14px rgba(26,14,22,.06)',
+    border: '1px solid #EFE6EC',
+  },
+  respTop: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  respName: { fontSize: '15px', fontWeight: 700, color: '#2A1622' },
+  respBadge: {
+    fontSize: '11.5px',
+    fontWeight: 600,
+    padding: '6px 11px',
+    borderRadius: '9px',
+    whiteSpace: 'nowrap',
+  },
+  respStatement: {
+    fontSize: '13.5px',
+    color: '#2A1622',
+    marginTop: '10px',
+    lineHeight: 1.6,
+  },
+  respMeta: {
+    fontSize: '12.5px',
+    color: '#8A7A84',
+    marginTop: '8px',
+    direction: 'rtl',
+  },
+  respMapBtn: {
+    display: 'block',
+    textAlign: 'center',
+    fontSize: '13px',
+    fontWeight: 700,
+    color: '#003087',
+    background: '#E5EAF4',
+    padding: '11px',
+    borderRadius: '11px',
+    textDecoration: 'none',
+    marginTop: '12px',
   },
   pRow: {
     display: 'flex',
