@@ -74,11 +74,11 @@ export default function App() {
   return (
     <>
       {page === "home" && <Home user={user} profile={profile} onLogout={handleLogout} />}
-      {page === "attendance" && <Attendance />}
-      {page === "requests" && <Requests />}
-      {page === "efadat" && <Efadat />}
+      {page === "attendance" && <Attendance user={user} />}
+      {page === "requests" && <Requests user={user} />}
+      {page === "efadat" && <Efadat user={user} />}
       {page === "manage" && <Manage profile={profile} />}
-      {page === "driver" && <Driver />}
+      {page === "driver" && <Driver user={user} />}
       <Nav active={page} onNav={setPage} role={role} dept={dept} hasAlert={hasAlert} />
     </>
   );
