@@ -254,9 +254,10 @@ export default function Manage({ profile }) {
         await updateDoc(doc(db, 'users', editId), data);
         setMsg('✅ تم تعديل المستخدم');
       } else {
-        await setDoc(doc(db, 'users', genId()), {
+        const newId = genId();
+        await setDoc(doc(db, 'users', newId), {
           ...data,
-          pendingPhone: phone,
+          authUid: newId,
           suspended: false,
           createdAt: serverTimestamp(),
         });
