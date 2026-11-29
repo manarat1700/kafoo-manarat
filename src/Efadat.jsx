@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { auth, db } from './firebase';
+import { db } from './firebase';
 import {
   collection,
   query,
@@ -16,7 +16,7 @@ import { getMyLocation, checkZone, checkSuspicious } from './location';
 const LEGAL_TEXT =
   'في حال عدم الرد على المخالفات أو الانسحابات من الموظف أو رئيسه المباشر، يُعد ذلك إقراراً ضمنياً بصحة المخالفة.';
 
-export default function Efadat() {
+export default function Efadat({ user }) {
   const [active, setActive] = useState(null);
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -30,14 +30,13 @@ export default function Efadat() {
 
   async function load() {
     try {
-      const u = auth.currentUser;
-      if (!u) {
+      if (!user?.uid) {
         setLoading(false);
         return;
       }
       const q = query(
         collection(db, 'presenceChecks'),
-        where('userId', '==', u.uid)
+        where('userId', '==', user.uid)
       );
       const snap = await getDocs(q);
       const rows = snap.docs.map((d) => {
@@ -55,15 +54,14 @@ export default function Efadat() {
 
   // استماع لحظي للطلبات + صوت تنبيه
   useEffect(() => {
-    const u = auth.currentUser;
-    if (!u) {
+    if (!user?.uid) {
       setLoading(false);
       return;
     }
     let first = true;
     const q = query(
       collection(db, 'presenceChecks'),
-      where('userId', '==', u.uid)
+      where('userId', '==', user.uid)
     );
     const unsub = onSnapshot(q, (snap) => {
       const rows = snap.docs.map((d) => {
@@ -99,7 +97,7 @@ export default function Efadat() {
       setLoading(false);
     });
     return () => unsub();
-  }, []);
+  }, [user]);
 
   // العداد التنازلي + الانسحاب التلقائي
   useEffect(() => {
