@@ -1,8 +1,8 @@
 import { useState, useEffect } from "react";
-import { auth, db } from "./firebase";
+import { db } from "./firebase";
 import { collection, query, where, getDocs } from "firebase/firestore";
 
-export default function Attendance() {
+export default function Attendance({ user }) {
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -13,9 +13,8 @@ export default function Attendance() {
   useEffect(() => {
     async function load() {
       try {
-        const u = auth.currentUser;
-        if (!u) { setLoading(false); return; }
-        const q = query(collection(db, "attendance"), where("userId", "==", u.uid));
+        if (!user?.uid) { setLoading(false); return; }
+        const q = query(collection(db, "attendance"), where("userId", "==", user.uid));
         const snap = await getDocs(q);
         const rows = snap.docs.map((d) => {
           const x = d.data();
@@ -36,7 +35,7 @@ export default function Attendance() {
       setLoading(false);
     }
     load();
-  }, []);
+  }, [user]);
 
   const timeStr = (d) => AR(pad(d.getHours() % 12 || 12) + ":" + pad(d.getMinutes())) + (d.getHours() >= 12 ? " م" : " ص");
   const dayStr = (d) => days[d.getDay()] + " " + AR(d.getDate());
