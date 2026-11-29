@@ -1,8 +1,8 @@
 import { useState, useEffect } from "react";
-import { auth, db } from "./firebase";
+import { db } from "./firebase";
 import { collection, addDoc, getDoc, getDocs, query, where, doc, serverTimestamp } from "firebase/firestore";
 
-export default function Requests() {
+export default function Requests({ user }) {
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
   const [sheet, setSheet] = useState(false);
@@ -31,10 +31,9 @@ export default function Requests() {
 
   async function load() {
     try {
-      const u = auth.currentUser;
-      if (!u) { setLoading(false); return; }
-      setMe(await loadMe(u));
-      const q = query(collection(db, "requests"), where("userId", "==", u.uid));
+      if (!user?.uid) { setLoading(false); return; }
+      setMe(await loadMe(user));
+      const q = query(collection(db, "requests"), where("userId", "==", user.uid));
       const snap = await getDocs(q);
       const rows = snap.docs.map((d) => {
         const x = d.data();
@@ -46,7 +45,7 @@ export default function Requests() {
     } catch (e) { console.error(e); }
     setLoading(false);
   }
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [user]);
 
   function minutesBetween(start, end) {
     const [sh, sm] = start.split(":").map(Number);
@@ -63,8 +62,7 @@ export default function Requests() {
     const d = new Date(permDate); d.setHours(0, 0, 0, 0);
     const diffDays = Math.abs(Math.round((d - today) / 86400000));
     if (diffDays > 3) return "التاريخ خارج النطاق المسموح (٣ أيام قبل أو بعد)";
-    const u = auth.currentUser;
-    const q = query(collection(db, "requests"), where("userId", "==", u.uid), where("type", "==", "perm"));
+    const q = query(collection(db, "requests"), where("userId", "==", user.uid), where("type", "==", "perm"));
     const snap = await getDocs(q);
     let dayMins = 0, monthMins = 0;
     const firstOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
@@ -118,7 +116,6 @@ export default function Requests() {
 
     setSaving(true);
     try {
-      const u = auth.currentUser;
       const dept = me?.dept || "";
       const myRole = me?.role || "employee";
       let hasSupervisor = false;
@@ -128,7 +125,7 @@ export default function Requests() {
       }
       const status = hasSupervisor ? "pending_supervisor" : "pending_manager";
       await addDoc(collection(db, "requests"), {
-        ...payload, userId: u.uid, phone: u.phoneNumber || "", dept: dept, status, createdAt: serverTimestamp(),
+        ...payload, userId: user.uid, phone: user.phone || "", dept: dept, status, createdAt: serverTimestamp(),
       });
       setSheet(false);
       setForm({ type: "leave", leaveType: "annual", otherLeaveName: "", reason: "", from: "", to: "", permDate: "", startTime: "", endTime: "" });
