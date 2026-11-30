@@ -1,6 +1,6 @@
 // reports.js — تصدير التقارير (Excel + PDF)
 import * as XLSX from "xlsx";
-import jsPDF from "jspdf";
+import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 
 // تنسيق التاريخ
@@ -25,7 +25,6 @@ function fmtDate(d) {
 export function exportExcel(filename, sheetName, headers, rows) {
   const data = [headers, ...rows];
   const ws = XLSX.utils.aoa_to_sheet(data);
-  // عرض الأعمدة
   ws["!cols"] = headers.map(() => ({ wch: 20 }));
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, sheetName);
@@ -39,14 +38,23 @@ export function exportPDF(title, headers, rows) {
   docp.text(title, 14, 15);
   docp.setFontSize(9);
   docp.text(new Date().toLocaleString("en-GB"), 14, 22);
-  autoTable(docp, {
+
+  const opts = {
     head: [headers],
     body: rows,
     startY: 28,
     styles: { fontSize: 8, cellPadding: 2 },
     headStyles: { fillColor: [109, 48, 86] },
     margin: { left: 10, right: 10 },
-  });
+  };
+
+  // يدعم الطريقتين حسب نسخة المكتبة
+  if (typeof docp.autoTable === "function") {
+    docp.autoTable(opts);
+  } else {
+    autoTable(docp, opts);
+  }
+
   docp.save(title + ".pdf");
 }
 
