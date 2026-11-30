@@ -13,6 +13,7 @@ import {
   onSnapshot,
 } from 'firebase/firestore';
 import { sendNotify } from './notify';
+import { exportExcel, exportPDF, fmtDate } from './reports';
 
 const DEPARTMENTS = [
   'العلاج الطبيعي',
@@ -55,8 +56,19 @@ export default function Manage({ profile }) {
   const [rejectReason, setRejectReason] = useState('');
   const seenResponses = useRef(null);
 
+  // فلتر تواريخ التقارير (الافتراضي: الشهر الحالي)
+  const todayISO = new Date().toISOString().slice(0, 10);
+  const firstOfMonthISO = new Date(new Date().getFullYear(), new Date().getMonth(), 1)
+    .toISOString()
+    .slice(0, 10);
+  const [repFrom, setRepFrom] = useState(firstOfMonthISO);
+  const [repTo, setRepTo] = useState(todayISO);
+  const [repBusy, setRepBusy] = useState(false);
+
   const AR = (n) => n.toString().replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const isManager = profile?.role === 'manager';
+  const isHR = profile?.role === 'hr';
+  const canReports = isManager || isHR || profile?.role === 'supervisor';
   const myDept = profile?.dept || '';
   const canSeeDrivers =
     isManager || (profile?.role === 'supervisor' && myDept === 'الحركة');
@@ -65,12 +77,12 @@ export default function Manage({ profile }) {
     try {
       const uSnap = await getDocs(collection(db, 'users'));
       let emps = uSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      if (!isManager && myDept) emps = emps.filter((e) => e.dept === myDept);
+      if (!isManager && !isHR && myDept) emps = emps.filter((e) => e.dept === myDept);
       setEmployees(emps);
 
       const rSnap = await getDocs(collection(db, 'requests'));
       let reqs = rSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      if (isManager) reqs = reqs.filter((r) => r.status === 'pending_manager');
+      if (isManager || isHR) reqs = reqs.filter((r) => r.status === 'pending_manager');
       else
         reqs = reqs.filter(
           (r) => r.status === 'pending_supervisor' && r.dept === myDept
@@ -80,7 +92,6 @@ export default function Manage({ profile }) {
       const lSnap = await getDocs(collection(db, 'locations'));
       setLocations(lSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
 
-      // نقاط التحقق (اليوم) — للسائقين
       if (canSeeDrivers) {
         const todayKey = new Date().toISOString().slice(0, 10);
         const cSnap = await getDocs(collection(db, 'checkpoints'));
@@ -126,7 +137,6 @@ export default function Manage({ profile }) {
         );
       presp.sort((a, b) => b.time - a.time);
 
-      // إشعار المدير عند رد جديد (نتجاهل أول تحميل)
       if (seenResponses.current !== null) {
         const newOnes = presp.filter((p) => !seenResponses.current.has(p.id));
         newOnes.forEach((p) => {
@@ -153,6 +163,137 @@ export default function Manage({ profile }) {
   function daysBetween(from, to) {
     if (!from || !to) return 0;
     return Math.round((new Date(to) - new Date(from)) / 86400000) + 1;
+  }
+
+  // ===== التقارير =====
+  function inRange(dt) {
+    if (!dt) return false;
+    const d = dt?.toDate ? dt.toDate() : dt instanceof Date ? dt : new Date(dt);
+    if (isNaN(d)) return false;
+    const from = new Date(repFrom + 'T00:00:00');
+    const to = new Date(repTo + 'T23:59:59');
+    return d >= from && d <= to;
+  }
+
+  // خريطة userId → اسم الموظف
+  function empNameById(uid) {
+    const e = employees.find((x) => (x.authUid || x.id) === uid || x.id === uid);
+    return e?.name || '';
+  }
+
+  async function buildAttendance() {
+    const snap = await getDocs(collection(db, 'attendance'));
+    const rows = [];
+    snap.forEach((d) => {
+      const x = d.data();
+      const t = x.timestamp?.toDate ? x.timestamp.toDate() : null;
+      if (!inRange(t)) return;
+      rows.push({
+        name: empNameById(x.userId) || x.phone || '',
+        type: x.type === 'in' ? 'دخول' : 'خروج',
+        time: t,
+        locationName: x.locationName || '',
+        fieldVisit: x.fieldVisit ? 'نعم' : '',
+        suspicious: x.suspicious ? 'مراجعة' : '',
+      });
+    });
+    rows.sort((a, b) => b.time - a.time);
+    return rows;
+  }
+
+  async function buildLeaves() {
+    const snap = await getDocs(collection(db, 'requests'));
+    const typeName = { leave: 'إجازة', perm: 'استئذان', fix: 'تعديل حضور' };
+    const leaveTypeName = { annual: 'سنوية', emergency: 'اضطرارية', other: 'أخرى' };
+    const stName = {
+      pending_supervisor: 'بانتظار المشرف',
+      pending_manager: 'بانتظار المدير',
+      approved: 'مقبول',
+      rejected: 'مرفوض',
+    };
+    const rows = [];
+    snap.forEach((d) => {
+      const x = d.data();
+      const t = x.createdAt?.toDate ? x.createdAt.toDate() : null;
+      if (!inRange(t)) return;
+      rows.push({
+        name: empNameById(x.userId) || x.phone || '',
+        type: typeName[x.type] || x.type,
+        leaveType: x.leaveType ? leaveTypeName[x.leaveType] || x.leaveType : '',
+        from: x.from || x.permDate || '',
+        to: x.to || '',
+        status: stName[x.status] || x.status,
+        reason: x.reason || '',
+        time: t,
+      });
+    });
+    rows.sort((a, b) => b.time - a.time);
+    return rows;
+  }
+
+  async function buildPresence() {
+    const snap = await getDocs(collection(db, 'presenceChecks'));
+    const stName = {
+      confirmed: 'مؤكد',
+      confirmed_out: 'خارج النطاق',
+      missed: 'انسحاب',
+      pending: 'بانتظار الرد',
+    };
+    const rows = [];
+    snap.forEach((d) => {
+      const x = d.data();
+      const t = x.respondedAt?.toDate
+        ? x.respondedAt.toDate()
+        : x.missedAt?.toDate
+        ? x.missedAt.toDate()
+        : x.createdAt?.toDate
+        ? x.createdAt.toDate()
+        : null;
+      if (!inRange(t)) return;
+      rows.push({
+        name: x.empName || empNameById(x.userId) || '',
+        status: stName[x.status] || x.status,
+        statement: x.statement || '',
+        locationName: x.locationName || '',
+        time: t,
+      });
+    });
+    rows.sort((a, b) => b.time - a.time);
+    return rows;
+  }
+
+  async function runReport(kind, fmt) {
+    setRepBusy(true);
+    setMsg('');
+    try {
+      const period = `${repFrom}_${repTo}`;
+      if (kind === 'attendance') {
+        const rows = await buildAttendance();
+        if (rows.length === 0) { setMsg('لا توجد بيانات في هذه الفترة'); setRepBusy(false); return; }
+        const headers = ['الموظف', 'النوع', 'التاريخ والوقت', 'الموقع', 'زيارة ميدانية', 'ملاحظة'];
+        const data = rows.map((r) => [r.name, r.type, fmtDate(r.time), r.locationName, r.fieldVisit, r.suspicious]);
+        if (fmt === 'excel') exportExcel(`تقرير_الحضور_${period}`, 'الحضور', headers, data);
+        else exportPDF(`Attendance_${period}`, headers, data);
+      } else if (kind === 'leaves') {
+        const rows = await buildLeaves();
+        if (rows.length === 0) { setMsg('لا توجد بيانات في هذه الفترة'); setRepBusy(false); return; }
+        const headers = ['الموظف', 'النوع', 'نوع الإجازة', 'من', 'إلى', 'الحالة', 'السبب'];
+        const data = rows.map((r) => [r.name, r.type, r.leaveType, r.from, r.to, r.status, r.reason]);
+        if (fmt === 'excel') exportExcel(`تقرير_الطلبات_${period}`, 'الطلبات', headers, data);
+        else exportPDF(`Requests_${period}`, headers, data);
+      } else if (kind === 'presence') {
+        const rows = await buildPresence();
+        if (rows.length === 0) { setMsg('لا توجد بيانات في هذه الفترة'); setRepBusy(false); return; }
+        const headers = ['الموظف', 'الحالة', 'الإفادة', 'الموقع', 'التاريخ والوقت'];
+        const data = rows.map((r) => [r.name, r.status, r.statement, r.locationName, fmtDate(r.time)]);
+        if (fmt === 'excel') exportExcel(`تقرير_اثبات_التواجد_${period}`, 'إثبات التواجد', headers, data);
+        else exportPDF(`Presence_${period}`, headers, data);
+      }
+      setMsg('✅ تم إنشاء التقرير');
+    } catch (e) {
+      setMsg('❌ ' + e.message);
+    }
+    setRepBusy(false);
   }
 
   async function sendPresenceCheck() {
@@ -183,7 +324,7 @@ export default function Manage({ profile }) {
 
   async function approve(req) {
     try {
-      if (isManager) {
+      if (isManager || isHR) {
         if (
           req.type === 'leave' &&
           (req.leaveType === 'annual' || req.leaveType === 'emergency')
@@ -370,7 +511,6 @@ export default function Manage({ profile }) {
         String(d.getMinutes()).padStart(2, '0')
     ) + (d.getHours() >= 12 ? ' م' : ' ص');
 
-  // حالات ردود إثبات التواجد
   const presName = {
     confirmed: 'مؤكد ✅',
     confirmed_out: 'خارج النطاق ⚠️',
@@ -387,7 +527,6 @@ export default function Manage({ profile }) {
     missed: '#FAE9E9',
   };
 
-  // تجميع نقاط السائقين حسب السائق
   const driverGroups = {};
   checkpoints.forEach((c) => {
     const key = c.userId;
@@ -437,9 +576,17 @@ export default function Manage({ profile }) {
             style={{ ...s.tab, ...(tab === 'approvals' ? s.tabOn : {}) }}
             onClick={() => setTab('approvals')}
           >
-            {isManager ? 'الموافقات' : 'المصادقات'}{' '}
+            {isManager || isHR ? 'الموافقات' : 'المصادقات'}{' '}
             {requests.length > 0 ? `(${AR(requests.length)})` : ''}
           </div>
+          {canReports && (
+            <div
+              style={{ ...s.tab, ...(tab === 'reports' ? s.tabOn : {}) }}
+              onClick={() => setTab('reports')}
+            >
+              التقارير 📊
+            </div>
+          )}
         </div>
       </div>
 
@@ -663,11 +810,54 @@ export default function Manage({ profile }) {
           </>
         )}
 
+        {!loading && tab === 'reports' && canReports && (
+          <>
+            <div style={s.hint}>اختر الفترة ثم نوع التقرير والصيغة</div>
+            <div style={s.repDateRow}>
+              <div style={{ flex: 1 }}>
+                <label style={s.repLabel}>من</label>
+                <input style={s.repInput} type="date" value={repFrom} onChange={(e) => setRepFrom(e.target.value)} />
+              </div>
+              <div style={{ flex: 1 }}>
+                <label style={s.repLabel}>إلى</label>
+                <input style={s.repInput} type="date" value={repTo} onChange={(e) => setRepTo(e.target.value)} />
+              </div>
+            </div>
+
+            <div style={s.repCard}>
+              <div style={s.repCardTitle}>📋 تقرير الحضور والانصراف</div>
+              <div style={s.repBtns}>
+                <button style={s.repExcel} disabled={repBusy} onClick={() => runReport('attendance', 'excel')}>Excel</button>
+                <button style={s.repPdf} disabled={repBusy} onClick={() => runReport('attendance', 'pdf')}>PDF</button>
+              </div>
+            </div>
+
+            <div style={s.repCard}>
+              <div style={s.repCardTitle}>🌴 تقرير الطلبات والإجازات</div>
+              <div style={s.repBtns}>
+                <button style={s.repExcel} disabled={repBusy} onClick={() => runReport('leaves', 'excel')}>Excel</button>
+                <button style={s.repPdf} disabled={repBusy} onClick={() => runReport('leaves', 'pdf')}>PDF</button>
+              </div>
+            </div>
+
+            <div style={s.repCard}>
+              <div style={s.repCardTitle}>📡 تقرير إثبات التواجد</div>
+              <div style={s.repBtns}>
+                <button style={s.repExcel} disabled={repBusy} onClick={() => runReport('presence', 'excel')}>Excel</button>
+                <button style={s.repPdf} disabled={repBusy} onClick={() => runReport('presence', 'pdf')}>PDF</button>
+              </div>
+            </div>
+
+            {repBusy && <div style={s.empty}>جارٍ إنشاء التقرير…</div>}
+            <div style={s.repNote}>ملاحظة: Excel يدعم العربية بشكل كامل. PDF للطباعة السريعة (قد تختلف العربية).</div>
+          </>
+        )}
+
         {!loading &&
           tab === 'approvals' &&
           (requests.length === 0 ? (
             <div style={s.empty}>
-              لا توجد طلبات {isManager ? 'للموافقة' : 'للمصادقة'} ✓
+              لا توجد طلبات {isManager || isHR ? 'للموافقة' : 'للمصادقة'} ✓
             </div>
           ) : (
             requests.map((r) => (
@@ -712,7 +902,7 @@ export default function Manage({ profile }) {
                     رفض
                   </button>
                   <button style={s.approveBtn} onClick={() => approve(r)}>
-                    {isManager ? 'موافقة نهائية' : 'مصادقة'}
+                    {isManager || isHR ? 'موافقة نهائية' : 'مصادقة'}
                   </button>
                 </div>
               </div>
@@ -1134,6 +1324,15 @@ const s = {
     textDecoration: 'none',
     marginTop: '12px',
   },
+  repDateRow: { display: 'flex', gap: '12px', marginBottom: '6px' },
+  repLabel: { display: 'block', fontSize: '13px', fontWeight: 600, color: '#2A1622', marginBottom: '7px' },
+  repInput: { width: '100%', border: '1.5px solid #EFE6EC', borderRadius: '13px', background: '#fff', padding: '0 12px', height: '48px', fontFamily: 'inherit', fontSize: '14px', color: '#2A1622', outline: 'none', boxSizing: 'border-box' },
+  repCard: { background: '#fff', borderRadius: '15px', padding: '16px', boxShadow: '0 4px 14px rgba(26,14,22,.06)', border: '1px solid #EFE6EC' },
+  repCardTitle: { fontSize: '15px', fontWeight: 700, color: '#2A1622', marginBottom: '12px' },
+  repBtns: { display: 'flex', gap: '10px' },
+  repExcel: { flex: 1, height: '44px', borderRadius: '11px', border: 'none', background: '#1D7A52', color: '#fff', fontSize: '14px', fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' },
+  repPdf: { flex: 1, height: '44px', borderRadius: '11px', border: 'none', background: '#A93333', color: '#fff', fontSize: '14px', fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' },
+  repNote: { fontSize: '12px', color: '#8A7A84', textAlign: 'center', lineHeight: 1.7, padding: '8px 10px', background: '#F7F2F5', borderRadius: '10px', marginTop: '6px' },
   pRow: {
     display: 'flex',
     alignItems: 'center',
