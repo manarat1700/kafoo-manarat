@@ -1,6 +1,7 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { getUserRole, db } from "./firebase";
 import { collection, query, where, onSnapshot } from "firebase/firestore";
+import { sendNotify } from "./notify";
 import Login from "./Login";
 import Home from "./Home";
 import Attendance from "./Attendance";
@@ -16,6 +17,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState("home");
   const [hasAlert, setHasAlert] = useState(false);
+  const seenChecks = useRef<Set<string> | null>(null);
 
   // استرجاع الجلسة المحفوظة عند فتح التطبيق
   useEffect(() => {
@@ -42,15 +44,27 @@ export default function App() {
     setPage("home");
   };
 
+  // مستمع عام: طلبات إثبات التواجد للموظف (من أي صفحة) + إشعار + النقطة الحمراء
   useEffect(() => {
-    if (!user) return;
+    if (!user?.uid) return;
     const q = query(collection(db, "presenceChecks"), where("userId", "==", user.uid), where("status", "==", "pending"));
     const unsub = onSnapshot(q, (snap) => {
       const now = Date.now();
-      setHasAlert(snap.docs.some((d) => {
+      const activeDocs = snap.docs.filter((d) => {
         const c = d.data().createdAt?.toDate ? d.data().createdAt.toDate().getTime() : 0;
         return (now - c) < 300000;
-      }));
+      });
+      setHasAlert(activeDocs.length > 0);
+
+      // إشعار عند طلب جديد (نتجاهل أول تحميل)
+      if (seenChecks.current !== null) {
+        activeDocs.forEach((d) => {
+          if (!seenChecks.current!.has(d.id)) {
+            sendNotify("طلب إثبات تواجد عاجل", "المدير يطلب إثبات تواجدك — لديك ٥ دقائق للرد");
+          }
+        });
+      }
+      seenChecks.current = new Set(activeDocs.map((d) => d.id));
     });
     return () => unsub();
   }, [user]);
