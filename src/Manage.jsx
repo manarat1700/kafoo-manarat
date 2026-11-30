@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { db } from './firebase';
 import {
   collection,
@@ -10,7 +10,9 @@ import {
   query,
   where,
   serverTimestamp,
+  onSnapshot,
 } from 'firebase/firestore';
+import { sendNotify } from './notify';
 
 const DEPARTMENTS = [
   'العلاج الطبيعي',
@@ -51,6 +53,7 @@ export default function Manage({ profile }) {
   const [editId, setEditId] = useState(null);
   const [rejecting, setRejecting] = useState(null);
   const [rejectReason, setRejectReason] = useState('');
+  const seenResponses = useRef(null);
 
   const AR = (n) => n.toString().replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const isManager = profile?.role === 'manager';
@@ -77,31 +80,9 @@ export default function Manage({ profile }) {
       const lSnap = await getDocs(collection(db, 'locations'));
       setLocations(lSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
 
-      // ردود إثبات التواجد (اليوم فقط) — التي ردّ عليها الموظفون أو انسحبوا
-      const todayKey = new Date().toISOString().slice(0, 10);
-      const pSnap = await getDocs(collection(db, 'presenceChecks'));
-      let presp = pSnap.docs
-        .map((d) => {
-          const x = d.data();
-          const t = x.respondedAt?.toDate
-            ? x.respondedAt.toDate()
-            : x.missedAt?.toDate
-            ? x.missedAt.toDate()
-            : x.createdAt?.toDate
-            ? x.createdAt.toDate()
-            : new Date();
-          return { id: d.id, ...x, time: t };
-        })
-        .filter(
-          (p) =>
-            p.status !== 'pending' &&
-            p.time.toISOString().slice(0, 10) === todayKey
-        );
-      presp.sort((a, b) => b.time - a.time);
-      setPresenceResponses(presp);
-
       // نقاط التحقق (اليوم) — للسائقين
       if (canSeeDrivers) {
+        const todayKey = new Date().toISOString().slice(0, 10);
         const cSnap = await getDocs(collection(db, 'checkpoints'));
         let cps = cSnap.docs
           .map((d) => {
@@ -120,6 +101,48 @@ export default function Manage({ profile }) {
   }
   useEffect(() => {
     load();
+  }, []);
+
+  // استماع لحظي لردود إثبات التواجد (اليوم) + إشعار للمدير عند رد جديد
+  useEffect(() => {
+    const unsub = onSnapshot(collection(db, 'presenceChecks'), (snap) => {
+      const todayKey = new Date().toISOString().slice(0, 10);
+      let presp = snap.docs
+        .map((d) => {
+          const x = d.data();
+          const t = x.respondedAt?.toDate
+            ? x.respondedAt.toDate()
+            : x.missedAt?.toDate
+            ? x.missedAt.toDate()
+            : x.createdAt?.toDate
+            ? x.createdAt.toDate()
+            : new Date();
+          return { id: d.id, ...x, time: t };
+        })
+        .filter(
+          (p) =>
+            p.status !== 'pending' &&
+            p.time.toISOString().slice(0, 10) === todayKey
+        );
+      presp.sort((a, b) => b.time - a.time);
+
+      // إشعار المدير عند رد جديد (نتجاهل أول تحميل)
+      if (seenResponses.current !== null) {
+        const newOnes = presp.filter((p) => !seenResponses.current.has(p.id));
+        newOnes.forEach((p) => {
+          const label =
+            p.status === 'missed'
+              ? 'انسحاب — لم يرد'
+              : p.status === 'confirmed_out'
+              ? 'أثبت تواجده (خارج النطاق)'
+              : 'أثبت تواجده';
+          sendNotify('رد إثبات تواجد', `${p.empName || 'موظف'}: ${label}`);
+        });
+      }
+      seenResponses.current = new Set(presp.map((p) => p.id));
+      setPresenceResponses(presp);
+    });
+    return () => unsub();
   }, []);
 
   function toggle(id) {
@@ -152,8 +175,6 @@ export default function Manage({ profile }) {
       }
       setMsg(`✅ أُرسل الطلب لـ ${AR(selected.size)} موظف`);
       setSelected(new Set());
-      setLoading(true);
-      await load();
     } catch (e) {
       setMsg('❌ ' + e.message);
     }
