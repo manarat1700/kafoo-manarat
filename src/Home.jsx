@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { db } from "./firebase";
 import { collection, addDoc, query, where, getDocs, getDoc, doc, serverTimestamp } from "firebase/firestore";
 import { getMyLocation, checkSpecificZone, checkSuspicious } from "./location";
+import { askNotifyPermission, notifyState } from "./notify";
 
 export default function Home({ user, profile, onLogout }) {
   const [now, setNow] = useState(new Date());
@@ -11,6 +12,7 @@ export default function Home({ user, profile, onLogout }) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [me, setMe] = useState(profile || null);
+  const [notifPerm, setNotifPerm] = useState(notifyState());
 
   // الساعة الحية
   useEffect(() => {
@@ -54,6 +56,13 @@ export default function Home({ user, profile, onLogout }) {
     }
     loadLast();
   }, [user]);
+
+  async function enableNotif() {
+    const res = await askNotifyPermission();
+    setNotifPerm(notifyState());
+    if (res.ok) setStatus("✅ تم تفعيل الإشعارات");
+    else setStatus("⚠️ " + (res.reason || "تعذّر تفعيل الإشعارات"));
+  }
 
   const AR = (n) => n.toString().replace(/\d/g, (d) => "٠١٢٣٤٥٦٧٨٩"[d]);
   const pad = (n) => String(n).padStart(2, "0");
@@ -173,6 +182,15 @@ export default function Home({ user, profile, onLogout }) {
         {status && <div style={s.status}>{status}</div>}
       </div>
 
+      {notifPerm !== "granted" && (
+        <div style={s.notifCard}>
+          <div style={s.notifText}>
+            🔔 فعّل الإشعارات لتصلك طلبات إثبات التواجد وتحديثات طلباتك
+          </div>
+          <button style={s.notifBtn} onClick={enableNotif}>تفعيل الإشعارات</button>
+        </div>
+      )}
+
       <div style={s.chips}>
         <div style={s.chip}>
           <div style={s.chipLbl}>تسجيل الخروج</div>
@@ -209,6 +227,9 @@ const s = {
   fieldBtn: { width: "100%", border: "1.5px solid #C8A96E", borderRadius: "14px", padding: "14px", marginTop: "13px", background: "#FBF6EC", color: "#8A6D2E", fontSize: "15px", fontWeight: 700, cursor: "pointer", fontFamily: "inherit" },
   disabled: { opacity: .4, cursor: "not-allowed" },
   status: { marginTop: "16px", padding: "12px", borderRadius: "12px", background: "#F7F2F5", fontSize: "14px", fontWeight: 600, color: "#2A1622", textAlign: "center", lineHeight: 1.6 },
+  notifCard: { background: "#fff", margin: "16px 18px 0", borderRadius: "16px", padding: "16px", border: "1.5px solid #EFE6EC", boxShadow: "0 4px 14px rgba(26,14,22,.06)", textAlign: "center" },
+  notifText: { fontSize: "13.5px", color: "#2A1622", lineHeight: 1.7, marginBottom: "12px" },
+  notifBtn: { width: "100%", border: "none", borderRadius: "13px", height: "48px", background: "linear-gradient(150deg,#7B3A63,#6D3056)", color: "#fff", fontSize: "15px", fontWeight: 700, cursor: "pointer", fontFamily: "inherit" },
   chips: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "13px", margin: "16px 18px 0" },
   chip: { background: "#fff", borderRadius: "16px", padding: "15px 16px", border: "1px solid #EFE6EC" },
   chipLbl: { fontSize: "13px", color: "#8A7A84", fontWeight: 500 },
