@@ -12,7 +12,6 @@ import {
   onSnapshot,
 } from 'firebase/firestore';
 import { getMyLocation, checkZone, checkSuspicious } from './location';
-import { sendNotify } from './notify';
 
 const LEGAL_TEXT =
   'في حال عدم الرد على المخالفات أو الانسحابات من الموظف أو رئيسه المباشر، يُعد ذلك إقراراً ضمنياً بصحة المخالفة.';
@@ -53,7 +52,7 @@ export default function Efadat({ user }) {
     setLoading(false);
   }
 
-  // استماع لحظي للطلبات + صوت تنبيه + إشعار متصفح
+  // استماع لحظي للطلبات + صوت تنبيه (الإشعار صار في App)
   useEffect(() => {
     if (!user?.uid) {
       setLoading(false);
@@ -87,8 +86,6 @@ export default function Efadat({ user }) {
           o.start();
           o.stop(ctx.currentTime + 0.4);
         } catch (e) {}
-        // إشعار متصفح
-        sendNotify('طلب إثبات تواجد عاجل', 'المدير يطلب إثبات تواجدك — لديك ٥ دقائق للرد');
       }
       first = false;
       setActive(act || null);
