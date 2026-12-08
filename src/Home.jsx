@@ -4,6 +4,17 @@ import { collection, addDoc, query, where, getDocs, getDoc, doc, serverTimestamp
 import { getMyLocation, checkSpecificZone, checkSuspicious } from "./location";
 import { askNotifyPermission, notifyState } from "./notify";
 
+// أنواع الدوام (مطابقة لـ Manage)
+const SHIFTS = {
+  s8_4: { label: "دوام ٨ ص – ٤ م", start: "08:00", end: "16:00", flex: false },
+  s10_6: { label: "دوام ١٠ ص – ٦ م", start: "10:00", end: "18:00", flex: false },
+  s9_5: { label: "دوام ٩ ص – ٥ م", start: "09:00", end: "17:00", flex: false },
+  s3_11: { label: "دوام ٣ م – ١١ م", start: "15:00", end: "23:00", flex: false },
+  flex: { label: "مرن (٨ ساعات)", start: "", end: "", flex: true },
+};
+const GRACE = 20; // دقائق سماح
+const FLEX_HOURS = 8;
+
 export default function Home({ user, profile, onLogout }) {
   const [now, setNow] = useState(new Date());
   const [checkedIn, setCheckedIn] = useState(false);
@@ -14,16 +25,14 @@ export default function Home({ user, profile, onLogout }) {
   const [me, setMe] = useState(profile || null);
   const [notifPerm, setNotifPerm] = useState(notifyState());
 
-  // الساعة الحية
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(t);
   }, []);
 
-  // قراءة بيانات الموظف إن لم تصل
   useEffect(() => {
     async function loadMe() {
-      if (me?.locationName !== undefined) return;
+      if (me?.locationName !== undefined && me?.shift !== undefined) return;
       if (!user?.uid) return;
       const byUid = await getDocs(query(collection(db, "users"), where("authUid", "==", user.uid)));
       if (!byUid.empty) { setMe({ id: byUid.docs[0].id, ...byUid.docs[0].data() }); return; }
@@ -33,7 +42,6 @@ export default function Home({ user, profile, onLogout }) {
     loadMe();
   }, [user]);
 
-  // قراءة آخر حالة حضور
   useEffect(() => {
     async function loadLast() {
       try {
@@ -74,7 +82,55 @@ export default function Home({ user, profile, onLogout }) {
 
   const isOfficeEmployee = me?.locationName === "المكتب الرئيسي";
 
-  // تسجيل حضور/انصراف — يتحقق من موقع الموظف المخصّص
+  // حساب التأخّر/الخروج المبكر حسب نوع الدوام
+  function calcShift(type, when, checkInTime) {
+    const sh = SHIFTS[me?.shift] || SHIFTS.s8_4;
+    let lateMins = 0, earlyLeave = 0, note = "";
+
+    if (type === "in") {
+      if (sh.flex) {
+        note = "دوام مرن — يُحتسب ٨ ساعات من دخولك";
+      } else {
+        const [h, m] = sh.start.split(":").map(Number);
+        const expected = new Date(when);
+        expected.setHours(h, m, 0, 0);
+        const diffMin = Math.round((when - expected) / 60000);
+        if (diffMin > GRACE) {
+          lateMins = diffMin;
+          note = `متأخر ${AR(lateMins)} دقيقة — يُرجى تقديم إفادة`;
+        } else {
+          note = "في الوقت ✓";
+        }
+      }
+    } else { // out
+      if (sh.flex) {
+        if (checkInTime) {
+          const workedMin = Math.round((when - checkInTime) / 60000);
+          const needed = FLEX_HOURS * 60;
+          if (workedMin < needed - GRACE) {
+            earlyLeave = needed - workedMin;
+            const hrs = Math.floor(earlyLeave / 60), mns = earlyLeave % 60;
+            note = `أقل من ٨ ساعات بـ ${AR(hrs)}س ${AR(mns)}د — يُرجى تقديم إفادة`;
+          } else {
+            note = "أكملت دوامك ✓";
+          }
+        }
+      } else {
+        const [h, m] = sh.end.split(":").map(Number);
+        const expected = new Date(when);
+        expected.setHours(h, m, 0, 0);
+        const diffMin = Math.round((expected - when) / 60000);
+        if (diffMin > GRACE) {
+          earlyLeave = diffMin;
+          note = `خروج مبكر ${AR(earlyLeave)} دقيقة — يُرجى تقديم إفادة`;
+        } else {
+          note = "في الوقت ✓";
+        }
+      }
+    }
+    return { lateMins, earlyLeave, note };
+  }
+
   async function record(type, fieldVisit) {
     if (!me?.locationName) {
       setStatus("❌ لم يُحدّد موقعك — راجع الإدارة");
@@ -101,6 +157,13 @@ export default function Home({ user, profile, onLogout }) {
         return;
       }
 
+      const whenNow = new Date();
+      // حساب الالتزام (نتجاهله للزيارة الميدانية)
+      let shiftInfo = { lateMins: 0, earlyLeave: 0, note: "" };
+      if (!fieldVisit) {
+        shiftInfo = calcShift(type, whenNow, inTime);
+      }
+
       await addDoc(collection(db, "attendance"), {
         userId: user.uid,
         phone: user.phone || "",
@@ -110,16 +173,20 @@ export default function Home({ user, profile, onLogout }) {
         locationName: zone.name,
         distance: zone.dist,
         fieldVisit: !!fieldVisit,
+        shift: me?.shift || "s8_4",
+        lateMins: shiftInfo.lateMins,
+        earlyLeave: shiftInfo.earlyLeave,
         suspicious: susp.suspicious,
         suspiciousFlags: susp.flags,
       });
 
-      if (type === "in") { setCheckedIn(true); setInTime(new Date()); }
-      else { setCheckedIn(false); setOutTime(new Date()); }
+      if (type === "in") { setCheckedIn(true); setInTime(whenNow); }
+      else { setCheckedIn(false); setOutTime(whenNow); }
 
       let msg = "✅ تم " + (type === "in" ? "تسجيل الحضور" : "تسجيل الانصراف");
       if (fieldVisit) msg += " (زيارة ميدانية)";
       msg += " — " + zone.name;
+      if (!fieldVisit && shiftInfo.note) msg += "\n" + shiftInfo.note;
       if (susp.suspicious) msg += " ⚠️";
       setStatus(msg);
     } catch (e) {
@@ -149,6 +216,7 @@ export default function Home({ user, profile, onLogout }) {
       <div style={s.card}>
         <div style={s.shiftName}>
           {me?.locationName ? "موقعك: " + me.locationName : "الشفت العام المرن"}
+          {me?.shift && SHIFTS[me.shift] ? " · " + SHIFTS[me.shift].label : ""}
         </div>
         <div style={s.divider}></div>
 
@@ -226,7 +294,7 @@ const s = {
   btnOut: { background: "linear-gradient(150deg,#C24747,#A93333)" },
   fieldBtn: { width: "100%", border: "1.5px solid #C8A96E", borderRadius: "14px", padding: "14px", marginTop: "13px", background: "#FBF6EC", color: "#8A6D2E", fontSize: "15px", fontWeight: 700, cursor: "pointer", fontFamily: "inherit" },
   disabled: { opacity: .4, cursor: "not-allowed" },
-  status: { marginTop: "16px", padding: "12px", borderRadius: "12px", background: "#F7F2F5", fontSize: "14px", fontWeight: 600, color: "#2A1622", textAlign: "center", lineHeight: 1.6 },
+  status: { marginTop: "16px", padding: "12px", borderRadius: "12px", background: "#F7F2F5", fontSize: "14px", fontWeight: 600, color: "#2A1622", textAlign: "center", lineHeight: 1.7, whiteSpace: "pre-line" },
   notifCard: { background: "#fff", margin: "16px 18px 0", borderRadius: "16px", padding: "16px", border: "1.5px solid #EFE6EC", boxShadow: "0 4px 14px rgba(26,14,22,.06)", textAlign: "center" },
   notifText: { fontSize: "13.5px", color: "#2A1622", lineHeight: 1.7, marginBottom: "12px" },
   notifBtn: { width: "100%", border: "none", borderRadius: "13px", height: "48px", background: "linear-gradient(150deg,#7B3A63,#6D3056)", color: "#fff", fontSize: "15px", fontWeight: 700, cursor: "pointer", fontFamily: "inherit" },
