@@ -22,6 +22,16 @@ const DEPARTMENTS = [
   'الإدارة',
   'الحركة',
 ];
+
+// أنواع الدوام (الشفتات + المرن)
+const SHIFTS = {
+  s8_4: { label: 'دوام ٨ ص – ٤ م', start: '08:00', end: '16:00', flex: false },
+  s10_6: { label: 'دوام ١٠ ص – ٦ م', start: '10:00', end: '18:00', flex: false },
+  s9_5: { label: 'دوام ٩ ص – ٥ م', start: '09:00', end: '17:00', flex: false },
+  s3_11: { label: 'دوام ٣ م – ١١ م', start: '15:00', end: '23:00', flex: false },
+  flex: { label: 'مرن (٨ ساعات)', start: '', end: '', flex: true },
+};
+
 const BLANK = {
   name: '',
   idNumber: '',
@@ -32,6 +42,7 @@ const BLANK = {
   locationName: '',
   dept: '',
   hireDate: '',
+  shift: 's8_4',
   annualType: '21',
   annualBalance: '',
   emergencyBalance: '5',
@@ -67,7 +78,7 @@ export default function Manage({ profile }) {
   const AR = (n) => n.toString().replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const isManager = profile?.role === 'manager';
   const isHR = profile?.role === 'hr';
-  const canReports = isManager || isHR; // التقارير للمدير و HR فقط
+  const canReports = isManager || isHR;
   const myDept = profile?.dept || '';
   const canSeeDrivers =
     isManager || (profile?.role === 'supervisor' && myDept === 'الحركة');
@@ -76,7 +87,7 @@ export default function Manage({ profile }) {
     try {
       const uSnap = await getDocs(collection(db, 'users'));
       let emps = uSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      setEmployees(emps); // نحمّل الكل دائماً (للربط بالأسماء)، والتصفية بالعرض
+      setEmployees(emps);
 
       const rSnap = await getDocs(collection(db, 'requests'));
       let reqs = rSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -162,7 +173,6 @@ export default function Manage({ profile }) {
     return Math.round((new Date(to) - new Date(from)) / 86400000) + 1;
   }
 
-  // ربط userId/phone باسم الموظف
   function empNameById(uid, phone) {
     let e = employees.find((x) => (x.authUid || x.id) === uid || x.id === uid);
     if (!e && phone) e = employees.find((x) => x.phone === phone);
@@ -191,6 +201,7 @@ export default function Manage({ profile }) {
         time: t,
         locationName: x.locationName || '',
         fieldVisit: x.fieldVisit ? 'نعم' : '',
+        late: x.lateMins > 0 ? `متأخر ${x.lateMins} د` : (x.earlyLeave > 0 ? `خروج مبكر ${x.earlyLeave} د` : ''),
         suspicious: x.suspicious ? 'مراجعة' : '',
       });
     });
@@ -259,6 +270,24 @@ export default function Manage({ profile }) {
     return rows;
   }
 
+  // تقرير الجدول (أنواع دوام الموظفين)
+  async function buildSchedule() {
+    const rows = employees
+      .filter((e) => !e.archived)
+      .filter((e) => isManager || isHR || !myDept || e.dept === myDept)
+      .map((e) => {
+        const sh = SHIFTS[e.shift] || SHIFTS.s8_4;
+        return {
+          name: e.name || '',
+          dept: e.dept || '',
+          shift: sh.label,
+          start: sh.flex ? 'مرن' : sh.start,
+          end: sh.flex ? '٨ ساعات' : sh.end,
+        };
+      });
+    return rows;
+  }
+
   async function runReport(kind, fmt) {
     setRepBusy(true);
     setMsg('');
@@ -267,8 +296,8 @@ export default function Manage({ profile }) {
       if (kind === 'attendance') {
         const rows = await buildAttendance();
         if (rows.length === 0) { setMsg('لا توجد بيانات في هذه الفترة'); setRepBusy(false); return; }
-        const headers = ['الموظف', 'النوع', 'التاريخ والوقت', 'الموقع', 'زيارة ميدانية', 'ملاحظة'];
-        const data = rows.map((r) => [r.name, r.type, fmtDate(r.time), r.locationName, r.fieldVisit, r.suspicious]);
+        const headers = ['الموظف', 'النوع', 'التاريخ والوقت', 'الموقع', 'الالتزام', 'زيارة ميدانية', 'ملاحظة'];
+        const data = rows.map((r) => [r.name, r.type, fmtDate(r.time), r.locationName, r.late, r.fieldVisit, r.suspicious]);
         if (fmt === 'excel') exportExcel(`تقرير_الحضور_${period}`, 'الحضور', headers, data);
         else exportPDF(`Attendance_${period}`, headers, data);
       } else if (kind === 'leaves') {
@@ -285,6 +314,13 @@ export default function Manage({ profile }) {
         const data = rows.map((r) => [r.name, r.status, r.statement, r.locationName, fmtDate(r.time)]);
         if (fmt === 'excel') exportExcel(`تقرير_اثبات_التواجد_${period}`, 'إثبات التواجد', headers, data);
         else exportPDF(`Presence_${period}`, headers, data);
+      } else if (kind === 'schedule') {
+        const rows = await buildSchedule();
+        if (rows.length === 0) { setMsg('لا يوجد موظفون'); setRepBusy(false); return; }
+        const headers = ['الموظف', 'القسم', 'نوع الدوام', 'البداية', 'النهاية'];
+        const data = rows.map((r) => [r.name, r.dept, r.shift, r.start, r.end]);
+        if (fmt === 'excel') exportExcel(`جدول_الدوام`, 'الجدول', headers, data);
+        else exportPDF(`Schedule`, headers, data);
       }
       setMsg('✅ تم إنشاء التقرير');
     } catch (e) {
@@ -402,6 +438,7 @@ export default function Manage({ profile }) {
       locationName: emp.locationName || '',
       dept: emp.dept || '',
       hireDate: emp.hireDate || '',
+      shift: emp.shift || 's8_4',
       annualType: String(emp.annualType || 21),
       annualBalance: String(emp.annualBalance ?? ''),
       emergencyBalance: String(emp.emergencyBalance ?? 5),
@@ -430,6 +467,7 @@ export default function Manage({ profile }) {
         locationName: form.locationName || '',
         dept: form.dept || '',
         hireDate: form.hireDate || '',
+        shift: form.shift || 's8_4',
         annualType: Number(form.annualType),
         annualBalance: Number(form.annualBalance || form.annualType),
         emergencyBalance: Number(form.emergencyBalance || 5),
@@ -500,7 +538,6 @@ export default function Manage({ profile }) {
     '#95537A',
     '#A93333',
   ];
-  // الفريق: المدير/HR يشوفون الكل، المشرف قسمه فقط
   const visibleEmps = employees
     .filter((e) => !e.archived)
     .filter((e) => isManager || isHR || !myDept || e.dept === myDept);
@@ -613,6 +650,7 @@ export default function Manage({ profile }) {
                   <div style={s.rl}>
                     {roleName[e.role] || 'موظف'}
                     {e.dept ? ' · ' + e.dept : ''}
+                    {e.shift && SHIFTS[e.shift] ? ' · ' + SHIFTS[e.shift].label : ''}
                   </div>
                 </div>
               </div>
@@ -642,6 +680,9 @@ export default function Manage({ profile }) {
                       {roleName[e.role] || 'موظف'}
                       {e.jobTitle ? ' · ' + e.jobTitle : ''}
                       {e.dept ? ' · ' + e.dept : ''}
+                    </div>
+                    <div style={s.rl}>
+                      ⏰ {e.shift && SHIFTS[e.shift] ? SHIFTS[e.shift].label : 'غير محدد'}
                     </div>
                     <div style={s.rl}>
                       📱 {e.phone || ''}
@@ -849,6 +890,14 @@ export default function Manage({ profile }) {
               </div>
             </div>
 
+            <div style={s.repCard}>
+              <div style={s.repCardTitle}>⏰ جدول الدوام (أنواع دوام الفريق)</div>
+              <div style={s.repBtns}>
+                <button style={s.repExcel} disabled={repBusy} onClick={() => runReport('schedule', 'excel')}>Excel</button>
+                <button style={s.repPdf} disabled={repBusy} onClick={() => runReport('schedule', 'pdf')}>PDF</button>
+              </div>
+            </div>
+
             {repBusy && <div style={s.empty}>جارٍ إنشاء التقرير…</div>}
             <div style={s.repNote}>ملاحظة: Excel يدعم العربية بشكل كامل. PDF للطباعة السريعة (قد تختلف العربية).</div>
           </>
@@ -970,6 +1019,18 @@ export default function Manage({ profile }) {
                 </div>
               ))}
             </div>
+            <label style={s.label}>نوع الدوام</label>
+            <select
+              style={s.input}
+              value={form.shift}
+              onChange={(e) => setForm({ ...form, shift: e.target.value })}
+            >
+              {Object.entries(SHIFTS).map(([key, v]) => (
+                <option key={key} value={key}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
             <label style={s.label}>القسم</label>
             <select
               style={s.input}
