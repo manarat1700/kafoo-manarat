@@ -56,7 +56,6 @@ export default function Manage({ profile }) {
   const [rejectReason, setRejectReason] = useState('');
   const seenResponses = useRef(null);
 
-  // فلتر تواريخ التقارير (الافتراضي: الشهر الحالي)
   const todayISO = new Date().toISOString().slice(0, 10);
   const firstOfMonthISO = new Date(new Date().getFullYear(), new Date().getMonth(), 1)
     .toISOString()
@@ -68,7 +67,7 @@ export default function Manage({ profile }) {
   const AR = (n) => n.toString().replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
   const isManager = profile?.role === 'manager';
   const isHR = profile?.role === 'hr';
-  const canReports = isManager || isHR || profile?.role === 'supervisor';
+  const canReports = isManager || isHR; // التقارير للمدير و HR فقط
   const myDept = profile?.dept || '';
   const canSeeDrivers =
     isManager || (profile?.role === 'supervisor' && myDept === 'الحركة');
@@ -77,8 +76,7 @@ export default function Manage({ profile }) {
     try {
       const uSnap = await getDocs(collection(db, 'users'));
       let emps = uSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      if (!isManager && !isHR && myDept) emps = emps.filter((e) => e.dept === myDept);
-      setEmployees(emps);
+      setEmployees(emps); // نحمّل الكل دائماً (للربط بالأسماء)، والتصفية بالعرض
 
       const rSnap = await getDocs(collection(db, 'requests'));
       let reqs = rSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -114,7 +112,6 @@ export default function Manage({ profile }) {
     load();
   }, []);
 
-  // استماع لحظي لردود إثبات التواجد (اليوم) + إشعار للمدير عند رد جديد
   useEffect(() => {
     const unsub = onSnapshot(collection(db, 'presenceChecks'), (snap) => {
       const todayKey = new Date().toISOString().slice(0, 10);
@@ -165,7 +162,13 @@ export default function Manage({ profile }) {
     return Math.round((new Date(to) - new Date(from)) / 86400000) + 1;
   }
 
-  // ===== التقارير =====
+  // ربط userId/phone باسم الموظف
+  function empNameById(uid, phone) {
+    let e = employees.find((x) => (x.authUid || x.id) === uid || x.id === uid);
+    if (!e && phone) e = employees.find((x) => x.phone === phone);
+    return e?.name || '';
+  }
+
   function inRange(dt) {
     if (!dt) return false;
     const d = dt?.toDate ? dt.toDate() : dt instanceof Date ? dt : new Date(dt);
@@ -173,12 +176,6 @@ export default function Manage({ profile }) {
     const from = new Date(repFrom + 'T00:00:00');
     const to = new Date(repTo + 'T23:59:59');
     return d >= from && d <= to;
-  }
-
-  // خريطة userId → اسم الموظف
-  function empNameById(uid) {
-    const e = employees.find((x) => (x.authUid || x.id) === uid || x.id === uid);
-    return e?.name || '';
   }
 
   async function buildAttendance() {
@@ -189,7 +186,7 @@ export default function Manage({ profile }) {
       const t = x.timestamp?.toDate ? x.timestamp.toDate() : null;
       if (!inRange(t)) return;
       rows.push({
-        name: empNameById(x.userId) || x.phone || '',
+        name: empNameById(x.userId, x.phone) || x.phone || '',
         type: x.type === 'in' ? 'دخول' : 'خروج',
         time: t,
         locationName: x.locationName || '',
@@ -203,9 +200,9 @@ export default function Manage({ profile }) {
 
   async function buildLeaves() {
     const snap = await getDocs(collection(db, 'requests'));
-    const typeName = { leave: 'إجازة', perm: 'استئذان', fix: 'تعديل حضور' };
-    const leaveTypeName = { annual: 'سنوية', emergency: 'اضطرارية', other: 'أخرى' };
-    const stName = {
+    const typeN = { leave: 'إجازة', perm: 'استئذان', fix: 'تعديل حضور' };
+    const leaveTypeN = { annual: 'سنوية', emergency: 'اضطرارية', other: 'أخرى' };
+    const stN = {
       pending_supervisor: 'بانتظار المشرف',
       pending_manager: 'بانتظار المدير',
       approved: 'مقبول',
@@ -217,12 +214,12 @@ export default function Manage({ profile }) {
       const t = x.createdAt?.toDate ? x.createdAt.toDate() : null;
       if (!inRange(t)) return;
       rows.push({
-        name: empNameById(x.userId) || x.phone || '',
-        type: typeName[x.type] || x.type,
-        leaveType: x.leaveType ? leaveTypeName[x.leaveType] || x.leaveType : '',
+        name: empNameById(x.userId, x.phone) || x.phone || '',
+        type: typeN[x.type] || x.type,
+        leaveType: x.leaveType ? leaveTypeN[x.leaveType] || x.leaveType : '',
         from: x.from || x.permDate || '',
         to: x.to || '',
-        status: stName[x.status] || x.status,
+        status: stN[x.status] || x.status,
         reason: x.reason || '',
         time: t,
       });
@@ -233,7 +230,7 @@ export default function Manage({ profile }) {
 
   async function buildPresence() {
     const snap = await getDocs(collection(db, 'presenceChecks'));
-    const stName = {
+    const stN = {
       confirmed: 'مؤكد',
       confirmed_out: 'خارج النطاق',
       missed: 'انسحاب',
@@ -252,7 +249,7 @@ export default function Manage({ profile }) {
       if (!inRange(t)) return;
       rows.push({
         name: x.empName || empNameById(x.userId) || '',
-        status: stName[x.status] || x.status,
+        status: stN[x.status] || x.status,
         statement: x.statement || '',
         locationName: x.locationName || '',
         time: t,
@@ -503,7 +500,11 @@ export default function Manage({ profile }) {
     '#95537A',
     '#A93333',
   ];
-  const visibleEmps = employees.filter((e) => !e.archived);
+  // الفريق: المدير/HR يشوفون الكل، المشرف قسمه فقط
+  const visibleEmps = employees
+    .filter((e) => !e.archived)
+    .filter((e) => isManager || isHR || !myDept || e.dept === myDept);
+
   const timeStr = (d) =>
     AR(
       String(d.getHours() % 12 || 12).padStart(2, '0') +
@@ -870,7 +871,9 @@ export default function Manage({ profile }) {
                       : ''}
                     {r.dept ? ' · ' + r.dept : ''}
                   </div>
-                  <div style={s.reqPhone}>{r.phone}</div>
+                  <div style={s.reqName}>
+                    {empNameById(r.userId, r.phone) || r.phone || 'موظف'}
+                  </div>
                 </div>
                 {r.leaveType === 'other' && r.otherLeaveName && (
                   <div style={s.reqMeta}>النوع: {r.otherLeaveName}</div>
@@ -1366,7 +1369,7 @@ const s = {
     alignItems: 'center',
   },
   reqType: { fontSize: '15px', fontWeight: 700, color: '#2A1622' },
-  reqPhone: { fontSize: '12px', color: '#8A7A84', direction: 'ltr' },
+  reqName: { fontSize: '13px', color: '#6D3056', fontWeight: 700 },
   reqReason: { fontSize: '13.5px', color: '#2A1622', marginTop: '8px' },
   reqMeta: {
     fontSize: '12.5px',
