@@ -23,7 +23,6 @@ const DEPARTMENTS = [
   'الحركة',
 ];
 
-// أنواع الدوام (الشفتات + المرن)
 const SHIFTS = {
   s8_4: { label: 'دوام ٨ ص – ٤ م', start: '08:00', end: '16:00', flex: false },
   s10_6: { label: 'دوام ١٠ ص – ٦ م', start: '10:00', end: '18:00', flex: false },
@@ -200,8 +199,9 @@ export default function Manage({ profile }) {
         type: x.type === 'in' ? 'دخول' : 'خروج',
         time: t,
         locationName: x.locationName || '',
-        fieldVisit: x.fieldVisit ? 'نعم' : '',
         late: x.lateMins > 0 ? `متأخر ${x.lateMins} د` : (x.earlyLeave > 0 ? `خروج مبكر ${x.earlyLeave} د` : ''),
+        justification: x.justification || '',
+        fieldVisit: x.fieldVisit ? 'نعم' : '',
         suspicious: x.suspicious ? 'مراجعة' : '',
       });
     });
@@ -270,7 +270,6 @@ export default function Manage({ profile }) {
     return rows;
   }
 
-  // تقرير الجدول (أنواع دوام الموظفين)
   async function buildSchedule() {
     const rows = employees
       .filter((e) => !e.archived)
@@ -296,8 +295,8 @@ export default function Manage({ profile }) {
       if (kind === 'attendance') {
         const rows = await buildAttendance();
         if (rows.length === 0) { setMsg('لا توجد بيانات في هذه الفترة'); setRepBusy(false); return; }
-        const headers = ['الموظف', 'النوع', 'التاريخ والوقت', 'الموقع', 'الالتزام', 'زيارة ميدانية', 'ملاحظة'];
-        const data = rows.map((r) => [r.name, r.type, fmtDate(r.time), r.locationName, r.late, r.fieldVisit, r.suspicious]);
+        const headers = ['الموظف', 'النوع', 'التاريخ والوقت', 'الموقع', 'الالتزام', 'الإفادة', 'زيارة ميدانية', 'ملاحظة'];
+        const data = rows.map((r) => [r.name, r.type, fmtDate(r.time), r.locationName, r.late, r.justification, r.fieldVisit, r.suspicious]);
         if (fmt === 'excel') exportExcel(`تقرير_الحضور_${period}`, 'الحضور', headers, data);
         else exportPDF(`Attendance_${period}`, headers, data);
       } else if (kind === 'leaves') {
