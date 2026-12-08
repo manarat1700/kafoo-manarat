@@ -1,9 +1,9 @@
 import { useState, useEffect } from "react";
-import { auth, db } from "./firebase";
-import { collection, addDoc, getDocs, query, where, getDoc, doc, serverTimestamp, updateDoc, setDoc } from "firebase/firestore";
+import { db } from "./firebase";
+import { collection, addDoc, getDocs, query, where, getDoc, doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { getMyLocation } from "./location";
 
-export default function Driver() {
+export default function Driver({ user }) {
   const [plate, setPlate] = useState("");
   const [savedPlate, setSavedPlate] = useState("");
   const [points, setPoints] = useState([]);
@@ -16,25 +16,24 @@ export default function Driver() {
   const AR = (n) => n.toString().replace(/\d/g, (d) => "٠١٢٣٤٥٦٧٨٩"[d]);
   const todayKey = new Date().toISOString().slice(0, 10);
 
-  async function loadMe(u) {
-    const byUid = await getDocs(query(collection(db, "users"), where("authUid", "==", u.uid)));
+  async function loadMe(uid) {
+    const byUid = await getDocs(query(collection(db, "users"), where("authUid", "==", uid)));
     if (!byUid.empty) return { id: byUid.docs[0].id, ...byUid.docs[0].data() };
-    const direct = await getDoc(doc(db, "users", u.uid));
-    if (direct.exists()) return { id: u.uid, ...direct.data() };
+    const direct = await getDoc(doc(db, "users", uid));
+    if (direct.exists()) return { id: uid, ...direct.data() };
     return null;
   }
 
   async function load() {
     try {
-      const u = auth.currentUser;
-      if (!u) { setLoading(false); return; }
-      const m = await loadMe(u);
+      if (!user?.uid) { setLoading(false); return; }
+      const m = await loadMe(user.uid);
       setMe(m);
       // لوحة اليوم
-      const plateDoc = await getDoc(doc(db, "driverPlates", u.uid + "_" + todayKey));
+      const plateDoc = await getDoc(doc(db, "driverPlates", user.uid + "_" + todayKey));
       if (plateDoc.exists()) setSavedPlate(plateDoc.data().plate || "");
       // نقاط اليوم
-      const snap = await getDocs(query(collection(db, "checkpoints"), where("userId", "==", u.uid)));
+      const snap = await getDocs(query(collection(db, "checkpoints"), where("userId", "==", user.uid)));
       const rows = snap.docs.map((d) => {
         const x = d.data();
         const t = x.createdAt?.toDate ? x.createdAt.toDate() : new Date();
@@ -45,26 +44,26 @@ export default function Driver() {
     } catch (e) { console.error(e); }
     setLoading(false);
   }
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [user]);
 
   async function savePlate() {
     if (!plate.trim()) { setMsg("أدخل رقم اللوحة"); return; }
+    if (!user?.uid) { setMsg("❌ خطأ في الجلسة — أعد الدخول"); return; }
     try {
-      const u = auth.currentUser;
-      await setDoc(doc(db, "driverPlates", u.uid + "_" + todayKey), {
-        userId: u.uid, plate: plate.trim(), date: todayKey, name: me?.name || "", createdAt: serverTimestamp(),
+      await setDoc(doc(db, "driverPlates", user.uid + "_" + todayKey), {
+        userId: user.uid, plate: plate.trim(), date: todayKey, name: me?.name || "", createdAt: serverTimestamp(),
       });
       setSavedPlate(plate.trim()); setPlate(""); setMsg("✅ تم تسجيل اللوحة");
     } catch (e) { setMsg("❌ " + e.message); }
   }
 
   async function addCheckpoint() {
+    if (!user?.uid) { setMsg("❌ خطأ في الجلسة — أعد الدخول"); return; }
     setBusy(true); setMsg("جارٍ تحديد موقعك…");
     try {
-      const u = auth.currentUser;
       const loc = await getMyLocation();
       await addDoc(collection(db, "checkpoints"), {
-        userId: u.uid, name: me?.name || "", station: station.trim(),
+        userId: user.uid, name: me?.name || "", station: station.trim(),
         plate: savedPlate, location: { lat: loc.lat, lng: loc.lng, accuracy: loc.accuracy },
         createdAt: serverTimestamp(),
       });
